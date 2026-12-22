@@ -1,14 +1,15 @@
 # A4図面解析システム
 
-OpenAIの画像入力対応モデルを使って、A4サイズ（210×297mm）の技術図面から部品番号・材質・寸法などを抽出し、Excelに出力するシステムです。日本語の技術図面を対象にしています。
+OpenAIの画像入力対応モデルを使って、A4サイズ（210×297mm）の技術図面から部品番号・材質・寸法などを読み取り、「1図面 = 1行」の一覧表（Excel / CSV）にまとめるシステムです。日本語の技術図面を対象にしています。
 
-## 主な機能
+## できること
 
-- **図面解析**: 図面画像をAIに送信し、フィールドごとの値と信頼度を取得
-- **Web UI**: Streamlitでアップロード → 解析 → 値の修正 → Excelダウンロード
-- **バッチ処理**: ディレクトリ内の図面を並列で一括解析し、Excelレポートを作成
-- **A4検証**: 画像サイズとDPIからA4（±2mm）かどうかを判定（縦・横）
-- **解析履歴**: 結果をSQLiteに保存
+- **まとめて解析**: 複数の図面（PNG / JPEG / TIFF / PDF）をアップロードして一括解析。複数ページのPDF・TIFFは1ページを1図面として扱います
+- **抽出フィールドを自由に定義**: 読み取る項目と、そのヒント（表題欄のどこにあるか等）を画面から設定
+- **図面と並べて確認・修正**: 図面画像の横に抽出結果を表示。AIが根拠にした「図面上の表記」と信頼度を見ながら、値をその場で修正
+- **一覧表で出力**: 図面×フィールドの一覧をExcel（低信頼度セルを色付け）とCSVでダウンロード
+- **解析履歴**: 過去の結果をSQLiteに保存し、あとから確認・修正・再出力
+- **フォルダ一括処理**: CLIまたはUIから、フォルダ内の図面を並列で解析
 
 ## クイックスタート
 
@@ -30,38 +31,43 @@ PDFを解析する場合は [Poppler](https://poppler.freedesktop.org/)（`pdfto
 export OPENAI_API_KEY="sk-..."
 ```
 
-`config.yaml` の `openai.api_key` や、Web UIの「システム設定」ページでも設定できます。詳しくは [docs/api-setup-guide.md](docs/api-setup-guide.md) を参照してください。
+`config.yaml` の `openai.api_key` や、Web UIの「設定」ページでも設定できます。詳しくは [docs/api-setup-guide.md](docs/api-setup-guide.md) を参照してください。
 
-### 3. 初期化と確認
-
-```bash
-python main.py setup     # ディレクトリ・設定ファイル・データベースを作成（初回のみ）
-python main.py status    # APIキー・モデル・依存パッケージの状態を確認
-```
-
-### 4. 起動
+### 3. 起動
 
 ```bash
 python main.py ui                    # Web UI（http://localhost:8501）
 python main.py ui --port 8600        # ポートを変える場合
+python main.py status                # APIキー・モデル・依存パッケージの状態を確認
 ```
 
 ## 使い方
 
 ### Web UI
 
-1. 「図面解析」ページで図面をアップロードして「解析開始」
-2. 抽出結果の表で値を確認し、必要なら直接修正して「修正を反映」
-3. 「Excelでダウンロード」でレポートを取得
+1. **設定 → 抽出フィールド** で、読み取りたい項目を定義する（初期値: 図面番号、部品番号、製品名、材質、寸法、表面処理、精度、重量）
+2. **図面解析** で図面をアップロードして「解析開始」
+3. 一覧表で結果を確認する。「要確認」（信頼度が閾値未満）のフィールドは、下の確認画面で図面と見比べて修正し「修正を保存」
+4. **Excel / CSVでダウンロード**
 
-### バッチ処理
+過去の結果は **解析履歴** ページで確認・修正・再出力できます。アップロードした図面は `data/uploads/` に保存され、履歴から図面を見返すのに使われます。
+
+### フォルダ一括処理（CLI）
 
 ```bash
 python main.py batch                                   # config.yaml の入力・出力ディレクトリを使用
 python main.py batch --input data/input --output data/output
 ```
 
-入力ディレクトリ直下の対応ファイルを並列で解析し、出力ディレクトリに `batch_report_日時.xlsx` を作成します。失敗したファイルは設定回数だけリトライし、最後にエラー一覧を表示します。Web UIの「バッチ処理」ページからも実行できます。
+入力ディレクトリ直下の対応ファイルを並列で解析し、出力ディレクトリに `batch_report_日時.xlsx` を作成します。失敗した図面は設定回数だけリトライし、最後にエラー一覧を表示します。Web UIの「フォルダ一括処理」ページからも実行できます。
+
+### Excelレポートの構成
+
+| シート | 内容 |
+|--------|------|
+| 一覧 | 1図面 = 1行、1フィールド = 1列。信頼度が閾値未満のセルを色付け。「要確認」「未抽出」のフィールド名を列挙 |
+| サマリー | 図面ごとの信頼度と抽出フィールド数 |
+| 詳細_N | 図面ごとの抽出値・信頼度・図面上の表記 |
 
 ### プログラムから使う
 
@@ -70,10 +76,10 @@ from src.core.agent import create_agent_from_config
 from src.utils.config import SystemConfig
 
 agent = create_agent_from_config(SystemConfig())
-result = agent.analyze_drawing("data/samples/drawing.png")
+result = agent.analyze_drawing("data/samples/drawing.pdf", page=1)
 
 for name, field in result.extracted_data.items():
-    print(name, field.value, f"{field.confidence:.0%}")
+    print(name, field.value, f"{field.confidence:.0%}", field.raw_value)
 ```
 
 クラスごとの詳細は [docs/api_reference.md](docs/api_reference.md) を参照してください。
@@ -84,46 +90,51 @@ for name, field in result.extracted_data.items():
 |------|--------|------|
 | PNG | .png | 推奨 |
 | JPEG | .jpg, .jpeg | |
-| TIFF | .tif, .tiff | 1ページ目を解析 |
-| PDF | .pdf | 1ページ目を解析。Popplerが必要 |
+| TIFF | .tif, .tiff | 複数ページ対応（1ページ = 1図面） |
+| PDF | .pdf | 複数ページ対応（1ページ = 1図面）。Popplerが必要 |
 
 どの形式もPNG（大きい場合はJPEG）に変換し、長辺が `image_processing.max_upload_edge_px` を超える場合は縮小してから送信します。300DPI・A4サイズのスキャンを推奨します。
 
+1ページごとにAPIを1回呼び出します。想定外の課金を防ぐため、1ファイルあたりの解析ページ数には上限（`files.max_pages_per_file`、初期値50）があります。
+
 ## 設定
 
-`config.yaml`（初回起動時に自動作成。`config.yaml.example` も参照）で設定します。`${環境変数名:-デフォルト値}` の形式で環境変数を参照できます。別のファイルを使う場合は `python main.py --config path/to/config.yaml <コマンド>` で指定します。
+`config.yaml`（初回起動時に自動作成。`config.yaml.example` も参照）で設定します。主な項目はWeb UIの「設定」ページからも変更できます。別のファイルを使う場合は `python main.py --config path/to/config.yaml <コマンド>` で指定します。
 
 ```yaml
 openai:
-  model: "gpt-5.5"          # 画像入力に対応したOpenAIのモデルID
-  max_tokens: 8000          # 出力トークン上限（推論トークンを含む）
-  image_detail: "high"      # low / high / auto / original
+  model: "gpt-5.5"            # 画像入力に対応したOpenAIのモデルID
+  max_tokens: 8000            # 出力トークン上限（推論トークンを含む）
+  image_detail: "high"        # low / high / auto / original
+  structured_output: true     # JSONスキーマに準拠した応答を使う
 
 extraction:
-  confidence_threshold: 0.7 # これ未満のフィールドをUIで警告表示
-  default_fields:           # 必ず抽出するフィールド
-    - "部品番号"
+  confidence_threshold: 0.7   # これ未満のフィールドを「要確認」として表示
+  default_fields:             # 読み取る項目（この順が一覧表の列順）
+    - "図面番号"
     - "材質"
-    - "寸法"
+  field_hints:                # 項目ごとのヒント（省略可）
+    "図面番号": "表題欄の図番"
 
 processing:
-  max_workers: 4            # バッチ処理の並列数（APIのレート制限に合わせて調整）
-  retry_attempts: 3         # 失敗時のリトライ回数
+  max_workers: 4              # 並列解析数（APIのレート制限に合わせて調整）
+  retry_attempts: 3           # 失敗時のリトライ回数
 ```
 
-モデルを変える場合は `openai.model` を書き換えるだけです。利用可能なモデルと料金は[OpenAIのモデル一覧](https://platform.openai.com/docs/models)で確認してください。
+モデルを変える場合は `openai.model` を書き換えるだけです。利用可能なモデルと料金は[OpenAIのモデル一覧](https://platform.openai.com/docs/models)で確認してください。モデルがStructured Outputsや一部のパラメータに対応していない場合は、自動的に外して再実行します。
 
 ## トラブルシューティング
 
 | 症状 | 対処 |
 |------|------|
 | `OpenAI APIキーが設定されていません` | 環境変数 `OPENAI_API_KEY` または `config.yaml` を設定 |
-| モデルが見つからない（404） | `openai.model` のモデルIDと、アカウントでの利用可否を確認。UIの「API接続テスト」で確認可能 |
+| モデルが見つからない（404） | `openai.model` のモデルIDと、アカウントでの利用可否を確認。「設定 → API設定 → API接続テスト」で確認可能 |
 | `出力トークン上限で打ち切られました` | `openai.max_tokens` を増やす |
 | PDFが読み込めない | Popplerをインストールし、`pdftoppm` にパスを通す |
 | レート制限エラーが多い | `processing.max_workers` を下げる |
+| 値が抜ける・別の項目と取り違える | 「設定 → 抽出フィールド」でヒントを具体的に書く（例:「表題欄の右下、"材質"の欄」） |
 
-CLIのログは `logs/drawing_analysis.log` に出力されます。詳細ログは `python main.py --verbose <コマンド>` で有効になります。
+ログは `logs/drawing_analysis.log` に出力されます。詳細ログは `python main.py --verbose <コマンド>` で有効になります。
 
 ## 開発
 
@@ -133,7 +144,7 @@ pytest --cov=src --cov-report=html      # カバレッジ付き
 pytest tests/unit/test_agent.py -v      # 個別実行
 ```
 
-テストはOpenAI APIを呼び出しません（APIクライアントを差し替えて検証しています）。
+テストはOpenAI APIを呼び出しません（APIクライアントを差し替えて検証しています）。プッシュ・プルリクエスト時にGitHub Actionsで同じテストが実行されます。
 
 ### 構成
 
@@ -141,25 +152,27 @@ pytest tests/unit/test_agent.py -v      # 個別実行
 main.py                    # CLI（ui / batch / setup / status / test）
 src/
   core/agent.py            # 図面解析エージェント（OpenAI API呼び出し・結果の正規化）
-  models/                  # 解析結果・図面・テンプレートのデータモデル
+  models/                  # 解析結果・図面のデータモデル
   utils/
-    config.py              # 設定管理（環境変数展開、APIキー、モデル）
-    image_processor.py     # A4判定・送信用画像の作成
+    config.py              # 設定管理（環境変数展開、APIキー、モデル、抽出フィールド）
+    image_processor.py     # A4判定・複数ページの読み込み・送信用画像の作成
     batch_processor.py     # 並列バッチ処理
+    ledger.py              # 図面×フィールドの一覧表（CSV出力）
     excel_manager.py       # Excel出力
-    database.py            # SQLite（解析履歴・テンプレート）
+    database.py            # SQLite（解析履歴）
   ui/
-    streamlit_app.py       # Web UIのエントリーポイント
-    views/                 # 各ページ（図面解析・バッチ処理・テンプレート管理・システム設定）
+    streamlit_app.py       # Web UIのエントリーポイント（ページ構成）
+    result_views.py        # 結果の一覧・確認画面・ダウンロード（各ページ共通）
+    views/                 # 各ページ（図面解析・フォルダ一括処理・解析履歴・設定）
 tests/unit/                # ユニットテスト
 docs/                      # API仕様書・APIキー設定ガイド
 ```
 
 ## 既知の制限
 
-- 抽出精度は図面の品質とモデルに依存します。信頼度の低いフィールドは必ず目視で確認してください
-- 複数ページのPDF・TIFFは1ページ目のみ解析します
-- テンプレートによる図面マッチングは簡易的な実装です
+- 抽出精度は図面の品質とモデルに依存します。信頼度はAIの自己申告であり、高くても誤りはありえます。重要な値は必ず図面と見比べて確認してください
+- 図面内の位置（どこに書かれているか）は座標ではなく「図面上の表記」の書き写しで示します
+- Web UIは1人で使う前提です（ログイン機能や同時利用時の排他制御はありません）
 
 ## ライセンス
 
