@@ -19,11 +19,16 @@ from src.ui.components import NotificationManager
 def show():
     """設定ページを表示"""
     
-    st.title("⚙️ システム設定")
-    st.markdown("システムの各種設定を管理します。")
+    st.title("⚙️ 設定")
+    st.markdown("抽出するフィールドやAPIなど、システムの各種設定を管理します。")
     
     # タブ構成
-    tab1, tab2, tab3, tab4 = st.tabs(["🔑 API設定", "🖥️ システム設定", "📊 データベース管理", "🔧 詳細設定"])
+    tab_fields, tab1, tab2, tab3, tab4 = st.tabs(
+        ["📝 抽出フィールド", "🔑 API設定", "🖥️ システム設定", "📊 データベース管理", "🔧 詳細設定"]
+    )
+    
+    with tab_fields:
+        show_extraction_fields_tab()
     
     with tab1:
         show_api_settings_tab()
@@ -36,6 +41,60 @@ def show():
     
     with tab4:
         show_advanced_settings_tab()
+
+# 抽出フィールド編集表の列名
+FIELD_NAME_COLUMN = "フィールド名"
+FIELD_HINT_COLUMN = "ヒント（書かれている場所・書式など。省略可）"
+
+# 推論の深さの選択肢（先頭はモデルのデフォルト値を使う）
+REASONING_EFFORT_DEFAULT_LABEL = "モデルのデフォルト"
+REASONING_EFFORT_OPTIONS = [REASONING_EFFORT_DEFAULT_LABEL, "low", "medium", "high"]
+
+
+def show_extraction_fields_tab():
+    """抽出フィールド設定タブ"""
+    
+    st.subheader("📝 抽出フィールド")
+    st.markdown(
+        "図面から読み取る項目を定義します。ここに並べた順が、一覧表とExcelの列の順になります。"
+        "ヒントには、表題欄のどこに書かれているかや書式の例を書くと精度が上がります。"
+    )
+    
+    config = st.session_state.config
+    if not config:
+        st.error("設定ファイルが読み込まれていません")
+        return
+    
+    hints = config.get_field_hints()
+    current_fields = pd.DataFrame(
+        [
+            {FIELD_NAME_COLUMN: name, FIELD_HINT_COLUMN: hints.get(name, "")}
+            for name in config.get_extraction_fields()
+        ],
+        columns=[FIELD_NAME_COLUMN, FIELD_HINT_COLUMN]
+    )
+    
+    edited_fields = st.data_editor(
+        current_fields,
+        num_rows="dynamic",
+        width='stretch',
+        hide_index=True,
+        key="extraction_fields_editor"
+    )
+    st.caption("行の追加は表の最下行から、削除は行を選択してDeleteキーで行えます。")
+    
+    if st.button("💾 抽出フィールドを保存", type="primary"):
+        fields = {}
+        for _, row in edited_fields.iterrows():
+            name = str(row[FIELD_NAME_COLUMN] or "").strip() if pd.notna(row[FIELD_NAME_COLUMN]) else ""
+            hint = str(row[FIELD_HINT_COLUMN] or "").strip() if pd.notna(row[FIELD_HINT_COLUMN]) else ""
+            if name and name not in fields:
+                fields[name] = hint
+        
+        config.set_extraction_fields(fields)
+        config.save()
+        NotificationManager.show_success(f"抽出フィールドを保存しました（{len(fields)}件）")
+
 
 # 最大出力トークン数の入力範囲
 MIN_OUTPUT_TOKENS = 500
@@ -129,12 +188,27 @@ def show_api_settings_tab():
                 help="推論トークンを含む出力の上限。小さすぎると結果が途中で打ち切られます"
             )
         
+        current_effort = config.get('openai.reasoning_effort') or REASONING_EFFORT_DEFAULT_LABEL
+        reasoning_effort = st.selectbox(
+            "推論の深さ:",
+            REASONING_EFFORT_OPTIONS,
+            index=(
+                REASONING_EFFORT_OPTIONS.index(current_effort)
+                if current_effort in REASONING_EFFORT_OPTIONS else 0
+            ),
+            help="高くすると読み取りが慎重になりますが、時間とトークン消費が増えます"
+        )
+        
         # API設定保存
         if st.button("💾 API設定保存", type="primary"):
             if selected_model.strip():
                 config.set('openai.model', selected_model.strip())
                 config.set('openai.image_detail', image_detail)
                 config.set('openai.max_tokens', int(max_tokens))
+                config.set(
+                    'openai.reasoning_effort',
+                    None if reasoning_effort == REASONING_EFFORT_DEFAULT_LABEL else reasoning_effort
+                )
                 config.save()
                 NotificationManager.show_success("API設定を保存しました")
             else:
@@ -564,6 +638,13 @@ def cleanup_old_data(days: int):
     except Exception as e:
         NotificationManager.show_error(f"データクリーンアップエラー: {e}")
 
+# ログレベルの選択肢
+LOG_LEVEL_OPTIONS = ["DEBUG", "INFO", "WARNING", "ERROR"]
+
+# 1ファイルあたりの最大解析ページ数の入力上限
+MAX_PAGES_LIMIT = 500
+
+
 def show_advanced_settings_tab():
     """詳細設定タブ"""
     
@@ -574,39 +655,6 @@ def show_advanced_settings_tab():
         st.error("設定ファイルが読み込まれていません")
         return
     
-    # ログ設定
-    st.markdown("### 📝 ログ設定")
-    
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        log_level = st.selectbox(
-            "ログレベル:",
-            ["DEBUG", "INFO", "WARNING", "ERROR"],
-            index=["DEBUG", "INFO", "WARNING", "ERROR"].index(config.get('logging.level', 'INFO')),
-            help="出力するログのレベル"
-        )
-        
-        max_size_mb = st.number_input(
-            "ログファイル最大サイズ（MB）:",
-            min_value=1,
-            max_value=1000,
-            value=config.get('logging.max_size_mb', 100),
-            help="ログファイルの最大サイズ"
-        )
-    
-    with col2:
-        backup_count = st.number_input(
-            "ログバックアップ数:",
-            min_value=1,
-            max_value=20,
-            value=config.get('logging.backup_count', 5),
-            help="保持するログバックアップファイル数"
-        )
-    
-    # 抽出設定
-    st.markdown("### 🎯 抽出設定")
-    
     col1, col2 = st.columns(2)
     
     with col1:
@@ -614,77 +662,36 @@ def show_advanced_settings_tab():
             "信頼度閾値:",
             min_value=0.0,
             max_value=1.0,
-            value=config.get('extraction.confidence_threshold', 0.7),
+            value=float(config.get('extraction.confidence_threshold', 0.7)),
             step=0.05,
-            help="この値以下は低信頼度として扱う"
+            help="これ未満の信頼度のフィールドを「要確認」として表示・色付けします"
         )
         
-        auto_correction = st.checkbox(
-            "自動補正",
-            value=config.get('extraction.auto_correction', True),
-            help="既知パターンによる自動補正"
+        log_level = st.selectbox(
+            "ログレベル:",
+            LOG_LEVEL_OPTIONS,
+            index=(
+                LOG_LEVEL_OPTIONS.index(config.get('logging.level'))
+                if config.get('logging.level') in LOG_LEVEL_OPTIONS else LOG_LEVEL_OPTIONS.index("INFO")
+            ),
+            help="出力するログのレベル（次回起動時から反映）"
         )
     
     with col2:
-        similarity_threshold = st.slider(
-            "類似度閾値:",
-            min_value=0.0,
-            max_value=1.0,
-            value=config.get('learning.similarity_threshold', 0.85),
-            step=0.05,
-            help="テンプレート選択の類似度閾値"
-        )
-        
-        auto_learning = st.checkbox(
-            "自動学習",
-            value=config.get('learning.auto_learning', True),
-            help="解析結果の自動学習"
-        )
-    
-    # UI設定
-    st.markdown("### 🖥️ UI設定")
-    
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        show_tips = st.checkbox(
-            "ヒント表示",
-            value=config.get('ui.show_tips', True),
-            help="操作のヒントを表示"
-        )
-        
-        sidebar_state = st.selectbox(
-            "サイドバー初期状態:",
-            ["expanded", "collapsed"],
-            index=0 if config.get('ui.sidebar_state', 'expanded') == 'expanded' else 1,
-            help="サイドバーの初期表示状態"
-        )
-    
-    with col2:
-        theme = st.selectbox(
-            "テーマ:",
-            ["light", "dark"],
-            index=0 if config.get('ui.theme', 'light') == 'light' else 1,
-            help="UIのテーマ"
+        max_pages_per_file = st.number_input(
+            "1ファイルあたりの最大解析ページ数:",
+            min_value=1,
+            max_value=MAX_PAGES_LIMIT,
+            value=min(config.get_max_pages_per_file(), MAX_PAGES_LIMIT),
+            help="複数ページのPDF・TIFFは1ページごとにAPIを呼び出します。想定外の課金を防ぐための上限です"
         )
     
     # 詳細設定保存
     if st.button("💾 詳細設定保存", type="primary"):
-        # ログ設定
-        config.update('logging.level', log_level)
-        config.update('logging.max_size_mb', max_size_mb)
-        config.update('logging.backup_count', backup_count)
-        
-        # 抽出設定
-        config.update('extraction.confidence_threshold', confidence_threshold)
-        config.update('extraction.auto_correction', auto_correction)
-        config.update('learning.similarity_threshold', similarity_threshold)
-        config.update('learning.auto_learning', auto_learning)
-        
-        # UI設定
-        config.update('ui.show_tips', show_tips)
-        config.update('ui.sidebar_state', sidebar_state)
-        config.update('ui.theme', theme)
+        config.set('extraction.confidence_threshold', confidence_threshold)
+        config.set('logging.level', log_level)
+        config.set('files.max_pages_per_file', int(max_pages_per_file))
+        config.save()
         
         NotificationManager.show_success("詳細設定を保存しました")
     

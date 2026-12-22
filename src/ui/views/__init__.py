@@ -4,20 +4,20 @@
 Streamlit ページモジュール
 
 各機能別のページを提供します。
-- 図面解析ページ
-- テンプレート管理ページ
-- バッチ処理ページ
-- システム設定ページ
+- 図面解析ページ（アップロードして解析）
+- フォルダ一括処理ページ
+- 解析履歴ページ
+- 設定ページ
 """
 
 from . import analysis
 from . import batch
+from . import history
 from . import settings
-from . import templates
 
 __all__ = [
     "analysis",
     "batch",
-    "settings",
-    "templates"
+    "history",
+    "settings"
 ]

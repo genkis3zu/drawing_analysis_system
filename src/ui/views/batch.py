@@ -9,7 +9,8 @@ import streamlit as st
 
 from src.core.agent import create_agent_from_config
 from src.ui.components import NotificationManager
-from src.utils.batch_processor import BatchProcessor
+from src.ui.result_views import show_results
+from src.utils.batch_processor import create_batch_processor
 from src.utils.config import SystemConfig
 
 # 並列処理数・リトライ回数の入力範囲
@@ -19,14 +20,13 @@ MAX_RETRY_LIMIT = 5
 # ファイルサイズ表示用
 BYTES_PER_KB = 1024
 
-EXCEL_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 
 def show() -> None:
     """バッチ処理ページを表示"""
 
-    st.title("🔄 バッチ処理")
-    st.markdown("ディレクトリ内の図面ファイルを一括で解析し、Excelレポートを作成します。")
+    st.title("📁 フォルダ一括処理")
+    st.markdown("サーバー上のフォルダにある図面ファイルを一括で解析し、Excelレポートを作成します。")
 
     config: Optional[SystemConfig] = st.session_state.get('config')
     if not config:
@@ -85,14 +85,13 @@ def show() -> None:
             config,
             input_directory,
             output_directory,
-            supported_formats,
             max_workers=int(max_workers),
             retry_attempts=int(retry_attempts)
         )
 
     summary = st.session_state.get('batch_results')
     if summary:
-        _show_summary(summary)
+        _show_summary(config, summary)
 
 
 def _find_target_files(input_directory: str, supported_formats: List[str]) -> List[Path]:
@@ -137,7 +136,6 @@ def _execute_batch(
     config: SystemConfig,
     input_directory: str,
     output_directory: str,
-    supported_formats: List[str],
     max_workers: int,
     retry_attempts: int
 ) -> None:
@@ -145,14 +143,10 @@ def _execute_batch(
 
     try:
         agent = create_agent_from_config(config)
-        processor = BatchProcessor({
-            'input_dir': input_directory,
-            'output_dir': output_directory,
-            'max_workers': max_workers,
-            'batch_size': config.get_processing_config()['batch_size'],
-            'supported_formats': supported_formats,
-            'retry_count': retry_attempts
-        })
+        processor = create_batch_processor(
+            config, input_directory, output_directory,
+            max_workers=max_workers, retry_count=retry_attempts
+        )
 
         progress_bar = st.progress(0.0)
         status_text = st.empty()
@@ -175,38 +169,38 @@ def _execute_batch(
         NotificationManager.show_error(f"バッチ処理エラー: {e}")
 
 
-def _show_summary(summary: Dict[str, Any]) -> None:
+def _show_summary(config: SystemConfig, summary: Dict[str, Any]) -> None:
     """バッチ処理結果を表示"""
-
+    
     st.subheader("📊 処理結果")
-
+    
     col1, col2, col3, col4 = st.columns(4)
-    col1.metric("処理ファイル数", summary['total_files'])
+    col1.metric("図面数", summary['total_files'])
     col2.metric("成功", summary['successful_files'])
     col3.metric("エラー", summary['error_files'])
     col4.metric("処理時間", f"{summary['total_time']:.0f}秒")
-
-    st.metric("平均信頼度", f"{summary['average_confidence']:.1%}")
-
-    if summary['file_results']:
-        result_table = pd.DataFrame([
-            {
-                'ファイル名': Path(file_result['file_path']).name,
-                '状態': '成功' if file_result['success'] else 'エラー',
-                '信頼度': f"{file_result['confidence']:.1%}" if file_result['success'] else '-',
-                '抽出フィールド数': file_result['field_count'],
-                'エラー詳細': file_result['error'] or '-'
-            }
-            for file_result in summary['file_results']
-        ])
-        st.dataframe(result_table, width='stretch', hide_index=True)
-
+    
+    if summary.get('skipped_pages'):
+        st.warning(
+            f"1ファイルあたりの上限（{config.get_max_pages_per_file()}ページ）を超えた"
+            f"{summary['skipped_pages']}ページは解析していません。"
+        )
+    
+    errors = summary['errors']
+    if errors:
+        with st.expander(f"⚠️ 解析できなかった図面（{len(errors)}件）", expanded=True):
+            st.dataframe(
+                pd.DataFrame([
+                    {'図面名': Path(error['file']).name, 'エラー内容': error['error']}
+                    for error in errors
+                ]),
+                width='stretch',
+                hide_index=True
+            )
+    
     report_path = summary.get('report_path')
     if report_path and Path(report_path).is_file():
-        st.info(f"Excelレポート: {report_path}")
-        st.download_button(
-            label="📥 Excelレポートをダウンロード",
-            data=Path(report_path).read_bytes(),
-            file_name=Path(report_path).name,
-            mime=EXCEL_MIME_TYPE
-        )
+        st.info(f"Excelレポートを保存しました: {report_path}")
+    
+    if summary.get('results'):
+        show_results(summary['results'], config, key_prefix="batch")
