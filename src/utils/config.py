@@ -1,20 +1,72 @@
 # src/utils/config.py
 
-import yaml
-import os
-from pathlib import Path
-from typing import Any, Dict, Optional
+import copy
 import logging
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import yaml
+
+# APIキー未設定を表すプレースホルダー
+API_KEY_PLACEHOLDER = 'your-openai-api-key-here'
+
+# APIキーを読み込む環境変数名（config.yaml より優先される）
+API_KEY_ENV_VAR = 'OPENAI_API_KEY'
+
+# 設定ファイルのパスを指定する環境変数名（未指定時は DEFAULT_CONFIG_PATH）
+CONFIG_PATH_ENV_VAR = 'DRAWING_ANALYSIS_CONFIG'
+DEFAULT_CONFIG_PATH = 'config.yaml'
+
+# デフォルトの解析モデル（画像入力対応モデル）
+DEFAULT_MODEL = 'gpt-5.5'
+
+# OpenAI側で提供終了となり、指定するとAPIエラーになるモデル
+RETIRED_MODELS = frozenset({
+    'gpt-4-vision-preview',
+    'gpt-4-1106-vision-preview',
+})
+
+# "${VAR}" / "${VAR:-default}" 形式の環境変数参照
+_ENV_VAR_PATTERN = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}')
+
+
+def expand_env_vars(value: Any) -> Any:
+    """設定値に含まれる環境変数参照を展開する
+
+    Args:
+        value: 設定値（辞書・リスト・文字列・その他）
+
+    Returns:
+        Any: "${VAR}" と "${VAR:-default}" を展開した設定値
+    """
+    if isinstance(value, dict):
+        return {key: expand_env_vars(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [expand_env_vars(item) for item in value]
+    if isinstance(value, str):
+        return _ENV_VAR_PATTERN.sub(
+            lambda match: os.environ.get(match.group(1), match.group(2) or ''),
+            value
+        )
+    return value
+
 
 class SystemConfig:
     """システム設定管理クラス"""
     
     DEFAULT_CONFIG = {
         'openai': {
-            'api_key': 'your-openai-api-key-here',
-            'model': 'gpt-4-vision-preview',
-            'max_tokens': 2000,
-            'temperature': 0.1
+            'api_key': API_KEY_PLACEHOLDER,
+            'model': DEFAULT_MODEL,
+            # 出力トークン上限（推論トークンを含むため余裕を持たせる）
+            'max_tokens': 8000,
+            # None の場合はモデルのデフォルト値を使う（推論モデルは変更不可）
+            'temperature': None,
+            # 画像の解像度指定: low / high / auto / original
+            'image_detail': 'high',
+            'timeout_seconds': 300
         },
         'database': {
             'path': 'database/drawing_analysis.db',
@@ -27,7 +79,7 @@ class SystemConfig:
             'output_directory': 'data/output/',
             'temp_directory': 'data/temp/',
             'samples_directory': 'data/samples/',
-            'supported_formats': ['.jpg', '.jpeg', '.png', '.pdf', '.tiff']
+            'supported_formats': ['.jpg', '.jpeg', '.png', '.pdf', '.tif', '.tiff']
         },
         'image_processing': {
             'target_dpi': 300,
@@ -35,7 +87,9 @@ class SystemConfig:
             'max_dpi': 600,
             'auto_enhance': True,
             'noise_reduction': True,
-            'contrast_adjustment': True
+            'contrast_adjustment': True,
+            # AIへ送信する画像の長辺の上限（ピクセル）
+            'max_upload_edge_px': 4096
         },
         'processing': {
             'batch_size': 10,
@@ -78,8 +132,16 @@ class SystemConfig:
         }
     }
     
-    def __init__(self, config_path: str = "config.yaml"):
-        self.config_path = Path(config_path)
+    def __init__(self, config_path: Optional[str] = None):
+        """初期化
+        
+        Args:
+            config_path: 設定ファイルのパス。None の場合は環境変数
+                DRAWING_ANALYSIS_CONFIG、それもなければ config.yaml を使用
+        """
+        self.config_path = Path(
+            config_path or os.environ.get(CONFIG_PATH_ENV_VAR) or DEFAULT_CONFIG_PATH
+        )
         self.logger = logging.getLogger(__name__)
         self.config = self._load_config()
     
@@ -88,24 +150,24 @@ class SystemConfig:
         if not self.config_path.exists():
             self.logger.info(f"設定ファイルが見つかりません。デフォルト設定を作成します: {self.config_path}")
             self._create_default_config()
-            return self.DEFAULT_CONFIG.copy()
+            return copy.deepcopy(self.DEFAULT_CONFIG)
         
         try:
             with open(self.config_path, 'r', encoding='utf-8') as f:
-                config = yaml.safe_load(f)
+                config = yaml.safe_load(f) or {}
             
-            # デフォルト設定とマージ
-            merged_config = self._merge_configs(self.DEFAULT_CONFIG, config)
+            # 環境変数参照を展開してからデフォルト設定とマージ
+            merged_config = self._merge_configs(self.DEFAULT_CONFIG, expand_env_vars(config))
             return merged_config
             
         except Exception as e:
             self.logger.error(f"設定ファイル読み込みエラー: {e}")
             self.logger.info("デフォルト設定を使用します")
-            return self.DEFAULT_CONFIG.copy()
+            return copy.deepcopy(self.DEFAULT_CONFIG)
     
     def _merge_configs(self, default: Dict, user: Dict) -> Dict:
         """設定をマージ"""
-        result = default.copy()
+        result = copy.deepcopy(default)
         
         for key, value in user.items():
             if key in result and isinstance(result[key], dict) and isinstance(value, dict):
@@ -179,9 +241,10 @@ class SystemConfig:
         errors = []
         
         # OpenAI APIキーチェック
-        api_key = self.get('openai.api_key')
-        if not api_key or api_key == 'your-openai-api-key-here':
-            errors.append("OpenAI APIキーが設定されていません")
+        if not self.is_api_key_configured():
+            errors.append(
+                f"OpenAI APIキーが設定されていません（環境変数 {API_KEY_ENV_VAR} または config.yaml）"
+            )
         
         # ディレクトリの存在チェック
         directories = [
@@ -211,14 +274,58 @@ class SystemConfig:
         
         return True
     
+    def get_api_key(self) -> Optional[str]:
+        """OpenAI APIキーを取得する
+
+        環境変数 OPENAI_API_KEY を優先し、なければ config.yaml の値を使う。
+
+        Returns:
+            Optional[str]: APIキー。未設定の場合は None
+        """
+        api_key = os.environ.get(API_KEY_ENV_VAR) or self.get('openai.api_key')
+        if not api_key or api_key == API_KEY_PLACEHOLDER:
+            return None
+        return api_key
+    
+    def is_api_key_configured(self) -> bool:
+        """OpenAI APIキーが設定済みかどうか"""
+        return self.get_api_key() is not None
+    
+    def get_model(self) -> str:
+        """解析に使用するモデル名を取得する
+
+        提供終了モデルが設定されている場合は、警告を出してデフォルトモデルに置き換える。
+
+        Returns:
+            str: モデル名
+        """
+        model = self.get('openai.model') or DEFAULT_MODEL
+        if model in RETIRED_MODELS:
+            self.logger.warning(
+                f"モデル {model} は提供終了しています。{DEFAULT_MODEL} を使用します。"
+                "config.yaml の openai.model を更新してください。"
+            )
+            return DEFAULT_MODEL
+        return model
+    
     def get_openai_config(self) -> Dict[str, Any]:
         """OpenAI設定を取得"""
+        defaults = self.DEFAULT_CONFIG['openai']
         return {
-            'api_key': self.get('openai.api_key'),
-            'model': self.get('openai.model', 'gpt-4-vision-preview'),
-            'max_tokens': self.get('openai.max_tokens', 2000),
-            'temperature': self.get('openai.temperature', 0.1)
+            'api_key': self.get_api_key(),
+            'model': self.get_model(),
+            'max_tokens': self.get('openai.max_tokens', defaults['max_tokens']),
+            'temperature': self.get('openai.temperature', defaults['temperature']),
+            'image_detail': self.get('openai.image_detail', defaults['image_detail']),
+            'timeout_seconds': self.get('openai.timeout_seconds', defaults['timeout_seconds'])
         }
+    
+    def get_supported_formats(self) -> List[str]:
+        """対応ファイル形式（拡張子）を取得"""
+        return list(self.get(
+            'files.supported_formats',
+            self.DEFAULT_CONFIG['files']['supported_formats']
+        ))
     
     def get_database_config(self) -> Dict[str, Any]:
         """データベース設定を取得"""
@@ -246,7 +353,11 @@ class SystemConfig:
             'max_dpi': self.get('image_processing.max_dpi', 600),
             'auto_enhance': self.get('image_processing.auto_enhance', True),
             'noise_reduction': self.get('image_processing.noise_reduction', True),
-            'contrast_adjustment': self.get('image_processing.contrast_adjustment', True)
+            'contrast_adjustment': self.get('image_processing.contrast_adjustment', True),
+            'max_upload_edge_px': self.get(
+                'image_processing.max_upload_edge_px',
+                self.DEFAULT_CONFIG['image_processing']['max_upload_edge_px']
+            )
         }
     
     def __str__(self) -> str:

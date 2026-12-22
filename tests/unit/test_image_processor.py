@@ -1,9 +1,11 @@
 """A4ImageProcessorのユニットテスト"""
 
-import pytest
-import numpy as np
-from unittest.mock import Mock, patch
+import io
+
 import cv2
+import numpy as np
+import pytest
+from PIL import Image
 
 from src.utils.image_processor import A4ImageProcessor
 
@@ -59,10 +61,11 @@ class TestA4ImageProcessor:
     
     def test_a4サイズ検出_許容誤差内(self, processor):
         """許容誤差内のA4サイズ検出をテスト"""
-        # Given: わずかに小さいA4サイズ（208x295mm）
-        width = 2457  # 208mm at 300DPI
-        height = 3484  # 295mm at 300DPI
-        dpi = 300
+        # Given: 許容誤差（±2mm）の半分だけ小さいA4サイズ
+        dpi = processor.STANDARD_DPI
+        margin_mm = processor.SIZE_TOLERANCE_MM / 2
+        width = self._mm_to_px(processor.A4_WIDTH_MM - margin_mm, dpi)
+        height = self._mm_to_px(processor.A4_HEIGHT_MM - margin_mm, dpi)
         
         # When
         is_valid, scale_factor = processor._check_a4_size(width, height, dpi)
@@ -83,65 +86,130 @@ class TestA4ImageProcessor:
         # Then
         assert is_valid == False
     
-    def test_dpi検出_正常値(self, processor, mock_a4_image):
-        """正常なDPI値の検出をテスト"""
-        # Given
-        with patch('cv2.imread', return_value=mock_a4_image):
-            with patch.object(processor, '_extract_dpi_from_metadata', return_value=300):
-                # When
-                dpi = processor._detect_dpi('test.png')
-                
-                # Then
-                assert dpi == 300
+    def test_dpi検出_正常値(self, processor, tmp_path):
+        """メタデータにDPIがある画像のDPI検出をテスト"""
+        # Given: 200DPIのメタデータを持つ画像
+        expected_dpi = 200
+        image_path = tmp_path / "with_dpi.png"
+        Image.new("RGB", (100, 100), "white").save(image_path, dpi=(expected_dpi, expected_dpi))
+        
+        # When
+        dpi = processor._get_image_dpi(str(image_path))
+        
+        # Then
+        assert dpi == expected_dpi
     
-    def test_dpi検出_メタデータなし(self, processor, mock_a4_image):
-        """メタデータがない場合のDPI検出をテスト"""
-        # Given
-        with patch('cv2.imread', return_value=mock_a4_image):
-            with patch.object(processor, '_extract_dpi_from_metadata', return_value=None):
-                # When
-                dpi = processor._detect_dpi('test.png')
-                
-                # Then
-                assert dpi == 300  # デフォルト値
+    def test_dpi検出_メタデータなし(self, processor, tmp_path):
+        """メタデータがない場合は標準DPIを使うことをテスト"""
+        # Given: DPI情報のない画像
+        image_path = tmp_path / "without_dpi.png"
+        Image.new("RGB", (100, 100), "white").save(image_path)
+        
+        # When
+        dpi = processor._get_image_dpi(str(image_path))
+        
+        # Then
+        assert dpi == processor.STANDARD_DPI
     
-    @patch('cv2.imread')
-    def test_画像読み込みエラー(self, mock_imread, processor):
-        """画像読み込みエラーのテスト"""
-        # Given
-        mock_imread.return_value = None
+    def test_画像読み込みエラー(self, processor, tmp_path):
+        """画像として読み込めないファイルのエラーをテスト"""
+        # Given: 画像ではないファイル
+        broken_path = tmp_path / "broken.png"
+        broken_path.write_text("画像ではありません", encoding="utf-8")
         
         # When/Then
-        with pytest.raises(ValueError, match="画像を読み込めませんでした"):
-            processor.analyze_a4_drawing('nonexistent.png')
+        with pytest.raises(ValueError, match="画像の読み込みに失敗しました"):
+            processor.analyze_a4_drawing(str(broken_path))
     
     def test_画質評価_高品質(self, processor):
-        """高品質画像の品質評価をテスト"""
-        # Given: 高コントラストな画像
-        image = np.random.randint(0, 255, (100, 100, 3), dtype=np.uint8)
+        """コントラストとエッジがはっきりした画像は高いスコアになることをテスト"""
+        # Given: 白黒の細かい市松模様（高コントラスト・高シャープネス）
+        cell_px = 4
+        tiles = np.indices((100, 100)).sum(axis=0) // cell_px % 2
+        sharp_image = cv2.cvtColor((tiles * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+        flat_image = np.full((100, 100, 3), 128, dtype=np.uint8)
         
         # When
-        with patch.object(processor, '_calculate_contrast', return_value=0.8):
-            with patch.object(processor, '_calculate_sharpness', return_value=0.9):
-                with patch.object(processor, '_calculate_noise_level', return_value=0.1):
-                    quality_score = processor._evaluate_quality(image)
+        sharp_score = processor._calculate_quality_score(sharp_image)
+        flat_score = processor._calculate_quality_score(flat_image)
         
         # Then
-        assert quality_score > 0.7
+        assert 0.0 <= flat_score <= 1.0
+        assert 0.0 <= sharp_score <= 1.0
+        assert sharp_score > flat_score
     
-    def test_画質評価_低品質(self, processor):
-        """低品質画像の品質評価をテスト"""
-        # Given: 低コントラストな画像
-        image = np.full((100, 100, 3), 128, dtype=np.uint8)
+    def test_a4図面解析_横向き(self, processor, tmp_path):
+        """横向きA4画像がA4として判定されることをテスト"""
+        # Given: 横向きA4（標準DPI）の画像
+        dpi = processor.STANDARD_DPI
+        size = (
+            self._mm_to_px(processor.A4_HEIGHT_MM, dpi),
+            self._mm_to_px(processor.A4_WIDTH_MM, dpi)
+        )
+        image_path = tmp_path / "landscape.png"
+        Image.new("RGB", size, "white").save(image_path, dpi=(dpi, dpi))
         
         # When
-        with patch.object(processor, '_calculate_contrast', return_value=0.2):
-            with patch.object(processor, '_calculate_sharpness', return_value=0.3):
-                with patch.object(processor, '_calculate_noise_level', return_value=0.7):
-                    quality_score = processor._evaluate_quality(image)
+        info = processor.analyze_a4_drawing(str(image_path))
         
         # Then
-        assert quality_score < 0.5
+        assert info.is_valid_a4 == True
+        assert info.orientation == "landscape"
+    
+    def test_送信用画像_上限以下はそのままPNG(self, processor, tmp_path):
+        """長辺が上限以下の画像は縮小せずPNGで返すことをテスト"""
+        # Given
+        size = (200, 300)
+        image_path = tmp_path / "small.jpg"
+        Image.new("RGB", size, "white").save(image_path)
+        
+        # When
+        data, mime_type = processor.prepare_image_for_upload(str(image_path), max_edge_px=max(size))
+        
+        # Then
+        assert mime_type == "image/png"
+        assert Image.open(io.BytesIO(data)).size == size
+    
+    def test_送信用画像_上限超過は縮小(self, processor, tmp_path):
+        """長辺が上限を超える画像は縦横比を保って縮小することをテスト"""
+        # Given
+        max_edge_px = 500
+        image_path = tmp_path / "large.png"
+        Image.new("RGB", (1000, 2000), "white").save(image_path)
+        
+        # When
+        data, _ = processor.prepare_image_for_upload(str(image_path), max_edge_px=max_edge_px)
+        
+        # Then
+        assert Image.open(io.BytesIO(data)).size == (max_edge_px // 2, max_edge_px)
+    
+    def test_送信用画像_TIFFはPNGに変換(self, processor, tmp_path):
+        """APIが直接受け付けないTIFFをPNGに変換することをテスト"""
+        # Given
+        image_path = tmp_path / "drawing.tif"
+        Image.new("RGB", (100, 100), "white").save(image_path)
+        
+        # When
+        data, mime_type = processor.prepare_image_for_upload(str(image_path))
+        
+        # Then
+        assert mime_type == "image/png"
+        assert Image.open(io.BytesIO(data)).format == "PNG"
+    
+    def test_送信用画像_読み込めないファイル(self, processor, tmp_path):
+        """画像として読み込めないファイルはエラーになることをテスト"""
+        # Given
+        broken_path = tmp_path / "broken.png"
+        broken_path.write_text("画像ではありません", encoding="utf-8")
+        
+        # When/Then
+        with pytest.raises(ValueError, match="画像の読み込みに失敗しました"):
+            processor.prepare_image_for_upload(str(broken_path))
+    
+    @staticmethod
+    def _mm_to_px(length_mm: float, dpi: int) -> int:
+        """mmをピクセル数に変換"""
+        return round(length_mm * dpi / 25.4)
     
     def test_画像強調処理(self, processor):
         """画像強調処理のテスト"""

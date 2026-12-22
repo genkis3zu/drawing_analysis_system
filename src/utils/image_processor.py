@@ -3,8 +3,7 @@
 import cv2
 import numpy as np
 from pathlib import Path
-from typing import Dict, Any, Tuple, Optional, Union, cast, TypeVar, List, Generator
-from typing_extensions import TypeGuard
+from typing import Dict, Any, Tuple, Optional, Union, cast, TypeGuard, TypeVar, List, Generator
 import logging
 from dataclasses import dataclass
 from PIL import Image
@@ -114,6 +113,18 @@ class A4ImageProcessor:
     # A4サイズの許容誤差（mm）
     SIZE_TOLERANCE_MM = 2  # より厳密な±2mm
 
+    # アスペクト比の許容誤差（1%）
+    RATIO_TOLERANCE = 0.01
+
+    # AIへ送信する画像の長辺上限のデフォルト値（ピクセル）
+    DEFAULT_MAX_UPLOAD_EDGE_PX = 4096
+
+    # PNGがこのサイズを超える場合はJPEGで送信する（バイト）
+    MAX_PNG_UPLOAD_BYTES = 10 * 1024 * 1024
+
+    # JPEGで送信する場合の品質
+    UPLOAD_JPEG_QUALITY = 90
+
     def __init__(self):
         self.logger = logging.getLogger(__name__)
     
@@ -214,6 +225,54 @@ class A4ImageProcessor:
             self.logger.error(f"図面最適化エラー: {e}")
             raise
     
+    def prepare_image_for_upload(
+        self,
+        file_path: str,
+        max_edge_px: Optional[int] = None
+    ) -> Tuple[bytes, str]:
+        """AIへ送信するための画像データを作成する
+
+        PDF・TIFFを含む対応形式を読み込み、長辺が上限を超える場合は縮小して
+        PNG（サイズが大きい場合はJPEG）にエンコードする。
+
+        Args:
+            file_path: 図面ファイルのパス（PDFは1ページ目を使用）
+            max_edge_px: 長辺の上限ピクセル数。None の場合はデフォルト値
+
+        Returns:
+            Tuple[bytes, str]: エンコード済み画像データとMIMEタイプ
+
+        Raises:
+            ValueError: 画像の読み込み・エンコードに失敗した場合
+        """
+        max_edge = max_edge_px or self.DEFAULT_MAX_UPLOAD_EDGE_PX
+
+        image = self._load_image(file_path)
+        if image is None:
+            raise ValueError(f"画像の読み込みに失敗しました: {file_path}")
+
+        image = ensure_uint8(image)
+        height, width = image.shape[:2]
+        longest_edge = max(height, width)
+
+        if longest_edge > max_edge:
+            scale = max_edge / longest_edge
+            new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
+            image = cv2.resize(image, new_size, interpolation=cv2.INTER_AREA)
+            self.logger.debug(f"送信用に画像を縮小: {width}x{height} -> {new_size[0]}x{new_size[1]}")
+
+        success, encoded = cv2.imencode('.png', image)
+        if success and encoded.nbytes <= self.MAX_PNG_UPLOAD_BYTES:
+            return encoded.tobytes(), 'image/png'
+
+        # PNGが大きすぎる場合（写真スキャン等）はJPEGに切り替える
+        success, encoded = cv2.imencode(
+            '.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, self.UPLOAD_JPEG_QUALITY]
+        )
+        if not success:
+            raise ValueError(f"画像のエンコードに失敗しました: {file_path}")
+        return encoded.tobytes(), 'image/jpeg'
+
     def _load_image(self, file_path: str) -> Optional[CVImage]:
         """画像を読み込み"""
         
@@ -268,7 +327,8 @@ class A4ImageProcessor:
             with Image.open(file_path) as img:
                 dpi = img.info.get('dpi')
                 if dpi:
-                    return int(dpi[0])
+                    # PNGはピクセル/メートルで保存されるため 299.9994 のような値になる
+                    return round(float(dpi[0]))
             
             # DPI情報がない場合は標準DPIを使用
             return self.STANDARD_DPI
@@ -288,24 +348,22 @@ class A4ImageProcessor:
         actual_width_mm = width * 25.4 / dpi
         actual_height_mm = height * 25.4 / dpi
         
-        # アスペクト比チェック
+        # アスペクト比チェック（縦向き・横向きそれぞれのA4比率と比較する）
         actual_ratio = actual_width_mm / actual_height_mm
-        a4_ratio = self.A4_WIDTH_MM / self.A4_HEIGHT_MM
-        ratio_tolerance = 0.01  # 1%の許容誤差
-        
-        ratio_valid = abs(actual_ratio - a4_ratio) <= ratio_tolerance
+        portrait_a4_ratio = self.A4_WIDTH_MM / self.A4_HEIGHT_MM
+        landscape_a4_ratio = self.A4_HEIGHT_MM / self.A4_WIDTH_MM
         
         # 縦向きと横向きの両方でチェック
         is_portrait_a4 = (
             abs(actual_width_mm - self.A4_WIDTH_MM) <= self.SIZE_TOLERANCE_MM and
             abs(actual_height_mm - self.A4_HEIGHT_MM) <= self.SIZE_TOLERANCE_MM and
-            ratio_valid
+            abs(actual_ratio - portrait_a4_ratio) <= self.RATIO_TOLERANCE
         )
         
         is_landscape_a4 = (
             abs(actual_width_mm - self.A4_HEIGHT_MM) <= self.SIZE_TOLERANCE_MM and
             abs(actual_height_mm - self.A4_WIDTH_MM) <= self.SIZE_TOLERANCE_MM and
-            ratio_valid
+            abs(actual_ratio - landscape_a4_ratio) <= self.RATIO_TOLERANCE
         )
         
         is_valid_a4 = is_portrait_a4 or is_landscape_a4

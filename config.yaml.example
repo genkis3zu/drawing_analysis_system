@@ -2,11 +2,14 @@
 # このファイルをconfig.yamlにコピーして使用してください
 
 # OpenAI API設定
+# APIキーは環境変数 OPENAI_API_KEY が設定されていればそちらを優先します
 openai:
   api_key: "${OPENAI_API_KEY:-your-openai-api-key-here}"  # 環境変数または直接設定
-  model: "gpt-4-vision-preview"
-  max_tokens: 2000
-  temperature: 0.1
+  model: "gpt-5.5"          # 画像入力に対応したモデルID
+  max_tokens: 8000          # 出力トークン上限（推論トークンを含む。小さすぎると結果が途切れます）
+  image_detail: "high"      # 画像の解像度指定: low / high / auto / original
+  timeout_seconds: 300      # APIリクエストのタイムアウト
+  # temperature: 0.1        # 通常は指定不要（推論モデルはデフォルト値以外を受け付けません）
 
 # データベース設定
 database:
@@ -21,7 +24,7 @@ files:
   output_directory: "${OUTPUT_DIR:-data/output/}"
   temp_directory: "${TEMP_DIR:-data/temp/}"
   samples_directory: "${SAMPLES_DIR:-data/samples/}"
-  supported_formats: [".jpg", ".jpeg", ".png", ".pdf", ".tiff"]
+  supported_formats: [".jpg", ".jpeg", ".png", ".pdf", ".tif", ".tiff"]
 
 # A4画像処理設定
 image_processing:
@@ -31,6 +34,7 @@ image_processing:
   auto_enhance: true
   noise_reduction: true
   contrast_adjustment: true
+  max_upload_edge_px: 4096  # AIへ送信する画像の長辺の上限（ピクセル）
   
 # 処理設定
 processing:
