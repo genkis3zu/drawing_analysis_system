@@ -95,15 +95,15 @@ class BatchProcessor:
             if key not in config:
                 raise ValueError(f"必須設定項目が不足しています: {key}")
         
-        # input_dirの存在確認（テスト時は作成）
-        input_path = Path(config["input_dir"])
-        if not input_path.exists():
-            input_path.mkdir(parents=True, exist_ok=True)
-        
-        # max_workersの値確認
+        # 値の確認を先に行う（不正な設定ではディレクトリを作成しない）
         max_workers = config.get("max_workers", 4)
         if max_workers <= 0:
             raise ValueError(f"max_workersは1以上である必要があります: {max_workers}")
+        
+        # input_dirがなければ作成
+        input_path = Path(config["input_dir"])
+        if not input_path.exists():
+            input_path.mkdir(parents=True, exist_ok=True)
     
     def discover_images(self) -> List[Path]:
         """入力ディレクトリから画像ファイルを検出
