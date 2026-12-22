@@ -66,7 +66,11 @@ class SystemConfig:
             'temperature': None,
             # 画像の解像度指定: low / high / auto / original
             'image_detail': 'high',
-            'timeout_seconds': 300
+            'timeout_seconds': 300,
+            # 推論の深さ（low / medium / high など）。None の場合はモデルのデフォルト値
+            'reasoning_effort': None,
+            # JSONスキーマに準拠した応答（Structured Outputs）を使う
+            'structured_output': True
         },
         'database': {
             'path': 'database/drawing_analysis.db',
@@ -78,8 +82,12 @@ class SystemConfig:
             'input_directory': 'data/input/',
             'output_directory': 'data/output/',
             'temp_directory': 'data/temp/',
+            # Web UIからアップロードされた図面の保存先（履歴から図面を見返すために保持する）
+            'upload_directory': 'data/uploads/',
             'samples_directory': 'data/samples/',
-            'supported_formats': ['.jpg', '.jpeg', '.png', '.pdf', '.tif', '.tiff']
+            'supported_formats': ['.jpg', '.jpeg', '.png', '.pdf', '.tif', '.tiff'],
+            # 複数ページのPDF・TIFFで解析する最大ページ数（1ページ = 1図面 = APIリクエスト1回）
+            'max_pages_per_file': 50
         },
         'image_processing': {
             'target_dpi': 300,
@@ -101,9 +109,16 @@ class SystemConfig:
             'confidence_threshold': 0.7,
             'auto_correction': True,
             'default_fields': [
-                '部品番号', '製品名', '材質', '寸法',
-                '重量', '表面処理', '精度', '図面番号'
-            ]
+                '図面番号', '部品番号', '製品名', '材質',
+                '寸法', '表面処理', '精度', '重量'
+            ],
+            # フィールド名 -> 抽出のヒント（書かれている場所や書式）
+            'field_hints': {
+                '図面番号': '表題欄の図番',
+                '製品名': '表題欄の品名・名称',
+                '寸法': '外形の主要寸法（例: 100×50×25、φ20×30）',
+                '精度': '一般公差・公差等級の指示（例: JIS B 0405-m、±0.1）'
+            }
         },
         'excel': {
             'template_directory': 'data/excel_templates/',
@@ -317,8 +332,52 @@ class SystemConfig:
             'max_tokens': self.get('openai.max_tokens', defaults['max_tokens']),
             'temperature': self.get('openai.temperature', defaults['temperature']),
             'image_detail': self.get('openai.image_detail', defaults['image_detail']),
-            'timeout_seconds': self.get('openai.timeout_seconds', defaults['timeout_seconds'])
+            'timeout_seconds': self.get('openai.timeout_seconds', defaults['timeout_seconds']),
+            'reasoning_effort': self.get('openai.reasoning_effort') or None,
+            'structured_output': bool(
+                self.get('openai.structured_output', defaults['structured_output'])
+            )
         }
+    
+    def get_extraction_fields(self) -> List[str]:
+        """抽出対象のフィールド名を取得（空白と重複を除く）"""
+        fields: List[str] = []
+        for name in self.get('extraction.default_fields') or []:
+            name = str(name).strip()
+            if name and name not in fields:
+                fields.append(name)
+        return fields
+    
+    def get_field_hints(self) -> Dict[str, str]:
+        """抽出対象フィールドのヒントを取得（ヒントが空のものは除く）"""
+        hints = self.get('extraction.field_hints') or {}
+        fields = self.get_extraction_fields()
+        return {
+            name: str(hints[name]).strip()
+            for name in fields
+            if hints.get(name) and str(hints[name]).strip()
+        }
+    
+    def set_extraction_fields(self, fields: Dict[str, str]) -> None:
+        """抽出対象フィールドとヒントをまとめて設定する（保存は save() で行う）
+        
+        Args:
+            fields: フィールド名 -> ヒント（ヒントなしは空文字）。順序がそのまま抽出順になる
+        """
+        names = [name.strip() for name in fields if name and name.strip()]
+        self.set('extraction.default_fields', names)
+        self.set('extraction.field_hints', {
+            name.strip(): hint.strip()
+            for name, hint in fields.items()
+            if name and name.strip() and hint and hint.strip()
+        })
+    
+    def get_max_pages_per_file(self) -> int:
+        """1ファイルあたりの最大解析ページ数を取得"""
+        return int(self.get(
+            'files.max_pages_per_file',
+            self.DEFAULT_CONFIG['files']['max_pages_per_file']
+        ))
     
     def get_supported_formats(self) -> List[str]:
         """対応ファイル形式（拡張子）を取得"""

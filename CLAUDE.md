@@ -4,7 +4,9 @@ Claude Code (claude.ai/code) 向けの開発ガイドライン。A4図面解析�
 
 ## プロジェクト概要
 
-A4図面解析システム - OpenAIの画像入力対応モデルを使用してA4サイズ（210×297mm）の技術図面からデータを抽出し、Excelに出力するシステム。日本語技術図面に特化。
+A4図面解析システム - OpenAIの画像入力対応モデルを使用してA4サイズ（210×297mm）の技術図面からデータを抽出し、「1図面 = 1行」の一覧表（Excel / CSV）にまとめるシステム。日本語技術図面に特化。
+
+利用の流れ: 抽出フィールドを定義 → 図面をまとめてアップロード → 一覧表で確認 → 図面と並べて要確認の値を修正 → Excel/CSVで出力。
 
 ### 主要な目的
 - 手動データ入力の非効率性を解決（15-20分の作業を数十秒に短縮）
@@ -74,30 +76,43 @@ PDF入力にはPoppler（`pdftoppm`）が別途必要。
 
 1. **main.py** - CLIインターフェース（ui, batch, setup, status, test）
 2. **src/core/agent.py** - 図面解析エンジン（OpenAI API呼び出し、応答の解釈・正規化）
-3. **src/utils/config.py** - 設定管理（環境変数展開、APIキー、モデル名）
-4. **src/utils/image_processor.py** - A4判定と送信用画像の作成
-5. **src/utils/batch_processor.py** - 並列バッチ処理（`run()` で実行〜Excel保存）
-6. **src/utils/excel_manager.py** - Excel出力管理
-7. **src/utils/database.py** - SQLite（解析履歴・テンプレート）
-8. **src/ui/streamlit_app.py** - Web UIのエントリーポイント
-9. **src/ui/views/** - 各ページ（analysis, batch, templates, settings）
-10. **src/models/** - データモデル（analysis_result, drawing, template）
+3. **src/utils/config.py** - 設定管理（環境変数展開、APIキー、モデル名、抽出フィールドとヒント）
+4. **src/utils/image_processor.py** - A4判定、複数ページ（PDF・TIFF）の読み込み、送信用画像の作成
+5. **src/utils/batch_processor.py** - 並列バッチ処理（`run()` で実行〜Excel保存、`create_batch_processor()` で設定から作成）
+6. **src/utils/ledger.py** - 図面×フィールドの一覧表（UI・Excel・CSVで共通）
+7. **src/utils/excel_manager.py** - Excel出力管理（一覧・サマリー・詳細シート）
+8. **src/utils/database.py** - SQLite（解析履歴の保存・修正・削除）
+9. **src/ui/streamlit_app.py** - Web UIのエントリーポイント（`st.navigation` でページ構成）
+10. **src/ui/result_views.py** - 結果の一覧・図面と並べた確認画面・ダウンロード（各ページ共通）
+11. **src/ui/views/** - 各ページ（analysis, batch, history, settings）
+12. **src/ui/app_logic.py** - 画面描画から独立したUIロジック
+13. **src/models/** - データモデル（analysis_result, drawing）
 
-`src/ui/` に `pages/` という名前のディレクトリを作らないこと（Streamlitが自動でマルチページとして検出し、サイドバーに空ページが並ぶ）。
+`src/ui/` に `pages/` という名前のディレクトリを作らないこと（Streamlitが自動でマルチページとして検出する）。
 
 ### データフロー
-1. 図面入力（Web UIアップロードまたはバッチディレクトリ）
-2. A4検証（`image_processor.analyze_a4_drawing`）
-3. 送信用画像の作成（`image_processor.prepare_image_for_upload`：PDF/TIFFをPNGに変換、長辺を上限まで縮小）
-4. AI解析（`agent._request_analysis`：Chat Completions API、JSONモード）
-5. 応答の正規化と信頼度スコアリング（`agent._post_process_results`）
-6. ユーザーレビュー/修正
-7. Excel出力
+1. 図面入力（Web UIアップロード → `data/uploads/` に保存、またはフォルダ一括処理）
+2. ページ展開（複数ページのPDF・TIFFは1ページ = 1図面。`batch_processor.discover_drawings`）
+3. A4検証（`image_processor.analyze_a4_drawing`）
+4. 送信用画像の作成（`image_processor.prepare_image_for_upload`：PNGに変換、長辺を上限まで縮小）
+5. AI解析（`agent._request_analysis`：Chat Completions API、Structured Outputs）
+6. 応答の正規化（`agent._post_process_results`）とSQLiteへの保存
+7. 一覧表示 → 図面と並べてユーザーが確認・修正（修正はDBにも反映）
+8. Excel / CSV出力
+
+### 解析結果の考え方
+- **要確認**: 値はあるが信頼度が `extraction.confidence_threshold` 未満のフィールド
+- **未抽出**: 値が空のフィールド（図面に記載がない、または読み取れなかった）。信頼度は0
+- **総合信頼度**: 値が抽出できたフィールドだけの平均（未抽出は含めない）
+- **図面上の表記**（`ExtractionResult.raw_value`）: AIが値の根拠にした表記の書き写し。ユーザーが図面と照合するための情報
+- 信頼度はAIの自己申告であり保証ではない。UIや文言で精度を保証するような表現をしない
 
 ### OpenAI API利用上の注意
 - モデル名は `config.yaml` の `openai.model` で指定する（コードに直書きしない）。デフォルトは `src/utils/config.py` の `DEFAULT_MODEL`
 - 出力上限は `max_completion_tokens` で送る（`max_tokens` は廃止パラメータ）。推論トークンを含むため小さくしすぎない
-- `temperature` は設定された場合のみ送る（推論モデルはデフォルト値以外を拒否する）
+- 応答形式は Structured Outputs（`json_schema`、strict）。スキーマは `build_response_schema()` で定義し、strictの制約（全プロパティ必須・`additionalProperties: false`）を守る
+- `temperature` / `reasoning_effort` は設定された場合のみ送る
+- モデルが対応していないパラメータで400エラーになった場合は、`_create_completion()` がそのパラメータを外して（応答形式はJSONモードに下げて）再実行する
 - 提供終了モデルは `RETIRED_MODELS` に追加すると、古い設定ファイルでもデフォルトモデルに置き換わる
 - 解析失敗は握りつぶさず `DrawingAnalysisError` を送出する（バッチ側でリトライ・エラー集計する）
 
@@ -109,23 +124,24 @@ PDF入力にはPoppler（`pdftoppm`）が別途必要。
 ```yaml
 openai:
   api_key: "${OPENAI_API_KEY:-your-openai-api-key-here}"
-  model: "gpt-5.5"        # 画像入力対応モデル
-  max_tokens: 8000        # 出力トークン上限（推論トークンを含む）
+  model: "gpt-5.5"          # 画像入力対応モデル
+  max_tokens: 8000          # 出力トークン上限（推論トークンを含む）
   image_detail: "high"
-
-image_processing:
-  target_dpi: 300
-  max_upload_edge_px: 4096  # AIへ送信する画像の長辺上限
+  structured_output: true
 
 extraction:
-  confidence_threshold: 0.7  # データ検証の閾値
-  default_fields:
-    - "部品番号"
+  confidence_threshold: 0.7  # 要確認とする信頼度の閾値
+  default_fields:            # 読み取る項目（一覧表の列順）
+    - "図面番号"
     - "材質"
-    - "寸法"
+  field_hints:               # 項目ごとのヒント
+    "図面番号": "表題欄の図番"
+
+files:
+  upload_directory: "data/uploads/"  # UIからアップロードされた図面の保存先
+  max_pages_per_file: 50             # 1ファイルあたりの最大解析ページ数
 
 processing:
-  batch_size: 10
   max_workers: 4  # APIレート制限に基づいて調整
   retry_attempts: 3
 ```
@@ -133,8 +149,9 @@ processing:
 ### ディレクトリ構造
 ```
 data/
-  input/           # バッチ処理用入力図面
-  output/          # 解析結果（バッチのExcelレポート）
+  input/           # フォルダ一括処理の入力図面
+  output/          # フォルダ一括処理のExcelレポート
+  uploads/         # Web UIからアップロードされた図面（履歴の確認用に保持）
   excel_output/    # Excel出力
   samples/         # テスト用サンプルA4図面
 database/
@@ -238,6 +255,7 @@ tests/
 │   ├── test_config.py           # 設定管理
 │   ├── test_image_processor.py  # A4判定・送信用画像
 │   ├── test_batch_processor.py  # バッチ処理
+│   ├── test_ledger.py           # 一覧表・結果の修正・解析履歴
 │   ├── test_excel_manager.py    # Excel出力
 │   └── test_streamlit_app.py    # UIロジック
 └── conftest.py
@@ -304,6 +322,7 @@ assert result.extracted_data["部品番号"].value == "A-123"
 ### A4特化の考慮事項
 - システムは210×297mm図面を期待（±2mm許容、縦・横）
 - 非A4サイズでも解析は行うが、UIで警告を表示する
+- 複数ページのPDF・TIFFは1ページを1図面として扱う（`AnalysisResult.drawing_name` はページ番号付き）
 - DPIはメタデータから取得し、なければ300DPIとして扱う
 
 ### 日本語技術用語の最適化
@@ -318,14 +337,13 @@ assert result.extracted_data["部品番号"].value == "A-123"
 ## 一般的な開発タスク
 
 ### 新しい抽出フィールドの追加
-1. `config.yaml` の `extraction.default_fields` に追加（必ず抽出したい場合）
-2. 必要なら `src/core/agent.py` の `base_prompt` を修正
-3. **テストを先に書く（TDD）**
+- 利用者: Web UIの「設定 → 抽出フィールド」で追加（コード変更は不要）
+- デフォルト値を変える場合: `src/utils/config.py` の `DEFAULT_CONFIG['extraction']` と `config.yaml.example`
 
 ### 解析プロンプトの修正
-- `src/core/agent.py` の `base_prompt`（共通）と `_analyze_without_template()` / `_analyze_with_template()`
-- `data/samples/` のサンプル図面でテスト
-- 出力形式を変える場合は `_post_process_results()` の正規化も合わせて修正
+- `src/core/agent.py` の `base_prompt`（共通ルール）と `_build_prompt()`（フィールド一覧の組み立て）
+- 出力形式を変える場合は `build_response_schema()`、`base_prompt` 内の出力形式の説明、`collect_raw_fields()` を合わせて修正
+- 実際の図面で確認する（ユニットテストはAPIを呼ばないため、プロンプトの良し悪しは検証できない）
 
 ### モデルの変更
 - `config.yaml` の `openai.model` を変更（Web UIの「システム設定」でも可）

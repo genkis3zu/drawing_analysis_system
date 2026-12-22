@@ -20,7 +20,7 @@ from PIL import Image
 
 # StreamlitアプリはOSの制約により直接テストが困難なため、
 # アプリのコアロジック部分をクラスとして分離してテスト
-from src.ui.streamlit_app import StreamlitApp, UIState, SessionManager
+from src.ui.app_logic import StreamlitApp, UIState, SessionManager
 from src.models.analysis_result import AnalysisResult, ExtractionResult
 from src.core.agent import DrawingAnalysisAgent
 

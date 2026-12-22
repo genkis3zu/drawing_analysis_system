@@ -1,10 +1,17 @@
 # src/models/analysis_result.py
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Any, Optional, Union
-from datetime import datetime
+from typing import Dict, List, Any, Optional
+from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 import json
+
+def _utc_text_to_local(timestamp: str) -> datetime:
+    """SQLiteのUTCタイムスタンプ文字列をローカル時刻に変換"""
+    utc_time = datetime.fromisoformat(timestamp).replace(tzinfo=timezone.utc)
+    return utc_time.astimezone().replace(tzinfo=None)
+
 
 class ExtractionMethod(Enum):
     """抽出方法"""
@@ -159,21 +166,42 @@ class AnalysisResult:
         self._calculate_quality_metrics()
     
     def _calculate_quality_metrics(self):
-        """品質メトリクスを計算"""
+        """品質メトリクスを計算
+        
+        総合信頼度は値が抽出できたフィールドだけの平均とする（図面に記載のない
+        フィールドは信頼度0で返るため、含めると読み取りの質と無関係に下がってしまう）。
+        """
         if not self.extracted_data:
             return
         
-        confidences = [result.confidence for result in self.extracted_data.values()]
+        extracted = [
+            result for result in self.extracted_data.values()
+            if result.value is not None and str(result.value).strip() != ''
+        ]
+        confidences = [result.confidence for result in extracted]
         high_conf_count = sum(1 for c in confidences if c >= 0.8)
         valid_count = sum(1 for result in self.extracted_data.values() if result.is_valid)
         
         self.quality_metrics = QualityMetrics(
-            overall_confidence=sum(confidences) / len(confidences),
+            overall_confidence=sum(confidences) / len(confidences) if confidences else 0.0,
             high_confidence_fields=high_conf_count,
             total_fields=len(self.extracted_data),
-            extraction_completeness=1.0,  # 実装では期待フィールド数と比較
+            extraction_completeness=len(extracted) / len(self.extracted_data),
             validation_pass_rate=valid_count / len(self.extracted_data)
         )
+    
+    @property
+    def page(self) -> int:
+        """図面ファイル内のページ番号（1始まり）"""
+        return int(self.a4_info.get('page') or 1)
+    
+    @property
+    def drawing_name(self) -> str:
+        """表示用の図面名（複数ページのファイルはページ番号付き）"""
+        name = Path(self.drawing_path).name
+        if int(self.a4_info.get('page_count') or 1) > 1:
+            return f"{name} (p.{self.page})"
+        return name
     
     @property
     def is_successful(self) -> bool:
@@ -217,6 +245,29 @@ class AnalysisResult:
             
             # 品質メトリクス再計算
             self._calculate_quality_metrics()
+    
+    def apply_edits(self, edited_values: Dict[str, Any]) -> List[str]:
+        """ユーザーが編集した値をまとめて反映する
+        
+        現在の値と異なるフィールドだけを手動修正として更新する。
+        
+        Args:
+            edited_values: フィールド名 -> 編集後の値
+            
+        Returns:
+            List[str]: 値が変更されたフィールド名
+        """
+        changed_fields = []
+        for field_name, new_value in edited_values.items():
+            current = self.extracted_data.get(field_name)
+            if current is None:
+                continue
+            new_text = '' if new_value is None else str(new_value)
+            current_text = '' if current.value is None else str(current.value)
+            if new_text != current_text:
+                self.update_field(field_name, new_text)
+                changed_fields.append(field_name)
+        return changed_fields
     
     def add_field(self, field_name: str, value: Any, confidence: float = 1.0):
         """新しいフィールドを追加"""
@@ -285,6 +336,30 @@ class AnalysisResult:
             metadata=data.get('metadata', {}),
             created_at=created_at
         )
+    
+    @classmethod
+    def from_record(cls, record: Dict[str, Any]) -> 'AnalysisResult':
+        """データベースの解析履歴レコードから作成
+        
+        Args:
+            record: DatabaseManager.get_analysis_results() が返すレコード
+        """
+        extracted_data = {
+            name: ExtractionResult.from_dict({'field_name': name, **field_data})
+            for name, field_data in (record.get('extracted_data') or {}).items()
+        }
+        created_at = record.get('created_at')
+        result = cls(
+            result_id=str(record['result_id']),
+            drawing_path=record['drawing_path'],
+            extracted_data=extracted_data,
+            template_id=record.get('template_id'),
+            product_type=record.get('product_type'),
+            a4_info=record.get('a4_info') or {},
+            created_at=_utc_text_to_local(created_at) if created_at else datetime.now()
+        )
+        result.processing_metrics.processing_time = record.get('processing_time') or 0.0
+        return result
     
     @classmethod
     def from_json(cls, json_str: str) -> 'AnalysisResult':

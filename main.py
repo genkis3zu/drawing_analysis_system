@@ -26,6 +26,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.utils.config import CONFIG_PATH_ENV_VAR, SystemConfig
 from src.utils.database import DatabaseManager
+from src.utils.logging_setup import setup_logging
 
 # 必須パッケージ（pipのパッケージ名 -> import名）
 REQUIRED_PACKAGES = {
@@ -55,30 +56,6 @@ def find_missing_packages() -> List[str]:
         if importlib.util.find_spec(import_name) is None
     ]
 
-
-def setup_logging(config: SystemConfig):
-    """ログ設定"""
-    
-    log_config = {
-        'level': getattr(logging, config.get('logging.level', 'INFO')),
-        'format': config.get('logging.format', '%(asctime)s - %(name)s - %(levelname)s - %(message)s'),
-        'handlers': []
-    }
-    
-    # ファイルハンドラー
-    log_file = config.get('logging.file', 'logs/main.log')
-    Path(log_file).parent.mkdir(parents=True, exist_ok=True)
-    
-    file_handler = logging.FileHandler(log_file, encoding='utf-8')
-    file_handler.setFormatter(logging.Formatter(log_config['format']))
-    log_config['handlers'].append(file_handler)
-    
-    # コンソールハンドラー
-    console_handler = logging.StreamHandler()
-    console_handler.setFormatter(logging.Formatter(log_config['format']))
-    log_config['handlers'].append(console_handler)
-    
-    logging.basicConfig(**log_config)
 
 def init_project_structure():
     """プロジェクト構造を初期化"""
@@ -180,28 +157,23 @@ def run_batch_processing(
             return False
         
         from src.core.agent import create_agent_from_config
-        from src.utils.batch_processor import BatchProcessor
+        from src.utils.batch_processor import create_batch_processor
         
-        processing_config = config.get_processing_config()
         supported_formats = config.get_supported_formats()
+        processor = create_batch_processor(config, input_dir_path, output_dir_path)
         
-        processor = BatchProcessor({
-            'input_dir': input_dir_path,
-            'output_dir': output_dir_path,
-            'max_workers': processing_config['max_workers'],
-            'batch_size': processing_config['batch_size'],
-            'supported_formats': supported_formats,
-            'retry_count': processing_config['retry_attempts']
-        })
-        
-        # 対応ファイル検索
-        input_files = processor.discover_images()
-        if not input_files:
+        # 対応ファイル検索（複数ページのPDF・TIFFは1ページ = 1図面）
+        drawings = processor.discover_drawings()
+        if not drawings:
             print("[WARN] 処理対象ファイルが見つかりません")
             print(f"   対応形式: {', '.join(supported_formats)}")
             return False
         
-        print(f"[SCAN] 処理対象: {len(input_files)}ファイル")
+        file_count = len({task[0] for task in drawings})
+        print(f"[SCAN] 処理対象: {file_count}ファイル / {len(drawings)}図面")
+        skipped_pages = processor.processing_stats['skipped_pages']
+        if skipped_pages:
+            print(f"[WARN] 1ファイルあたりの上限を超えた{skipped_pages}ページは解析しません")
         
         agent = create_agent_from_config(config)
         print(f"[PROCESSING] バッチ処理を開始します... (モデル: {agent.model})")
@@ -215,7 +187,7 @@ def run_batch_processing(
         print("\n" + "=" * 50)
         print("[RESULTS] バッチ処理結果")
         print("=" * 50)
-        print(f"総ファイル数: {summary['total_files']}")
+        print(f"総図面数: {summary['total_files']}")
         print(f"処理成功: {summary['successful_files']}")
         print(f"処理失敗: {summary['error_files']}")
         print(f"平均信頼度: {summary['average_confidence']:.1%}")
