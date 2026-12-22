@@ -85,7 +85,7 @@ class MetricsDisplay:
                     title="処理段階別時間"
                 )
                 
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width='stretch')
 
 class FileUploader:
     """ファイルアップローダークラス"""
@@ -112,7 +112,7 @@ class FileUploader:
             
             # 画像プレビュー
             if uploaded_file.type.startswith('image'):
-                st.image(uploaded_file, caption="アップロードされた図面", use_column_width=True)
+                st.image(uploaded_file, caption="アップロードされた図面", width='stretch')
             
             return uploaded_file.name, uploaded_file.getvalue()
         
@@ -201,7 +201,7 @@ class StatisticsChart:
             markers=True
         )
         
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     
     @staticmethod
     def show_distribution(data: List[float], title: str):
@@ -213,7 +213,7 @@ class StatisticsChart:
             title=title
         )
         
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     
     @staticmethod
     def show_comparison(labels: List[str], values: List[float], title: str):
@@ -225,7 +225,7 @@ class StatisticsChart:
             title=title
         )
         
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
 
 class ErrorLogger:
     """エラーログクラス"""
@@ -283,11 +283,6 @@ class ErrorLogger:
                 # ログに記録
                 logging.error(f"UI例外: {error_details['エラータイプ']} - {error_details['エラーメッセージ']}")
                 logging.error(tb_str)
-                
-                # エラー報告ボタン
-                if st.button("エラーを報告"):
-                    st.session_state.reported_error = error_details
-                    st.success("エラーが報告されました。ありがとうございます。")
             
             return True
         

@@ -314,3 +314,50 @@ class TestBatchProcessor:
         assert len(results) == 50
         # メモリ使用量の大幅な増加がないことを確認
         # （実際の実装では、バッチサイズでの分割処理を行う）
+    
+    def test_一括実行_サマリーとレポートを返す(self, batch_processor, sample_images, mock_agent):
+        """run() が成功・失敗の内訳とExcelレポートを返すことをテスト"""
+        # Given: 1ファイルだけ解析に失敗する
+        failing_name = sample_images[0].name
+        error_message = "解析エラー"
+        batch_processor.retry_wait_seconds = 0
+        
+        def mock_analyze(image_path):
+            if Path(image_path).name == failing_name:
+                raise Exception(error_message)
+            return AnalysisResult(drawing_path=str(image_path), extracted_data={})
+        
+        mock_agent.analyze_drawing.side_effect = mock_analyze
+        
+        # When
+        summary = batch_processor.run(mock_agent)
+        
+        # Then
+        assert summary["total_files"] == len(sample_images)
+        assert summary["successful_files"] == len(sample_images) - 1
+        assert summary["error_files"] == 1
+        assert Path(summary["report_path"]).exists()
+        
+        failed = [item for item in summary["file_results"] if not item["success"]]
+        assert [Path(item["file_path"]).name for item in failed] == [failing_name]
+        assert failed[0]["error"] == error_message
+        # 失敗したファイルは設定回数だけリトライされる
+        failing_calls = [
+            call for call in mock_agent.analyze_drawing.call_args_list
+            if Path(call.args[0]).name == failing_name
+        ]
+        assert len(failing_calls) == batch_processor.retry_count + 1
+    
+    def test_一括実行_全件失敗はレポートなし(self, batch_processor, sample_images, mock_agent):
+        """全ファイルが失敗した場合はレポートを作らずサマリーだけ返すことをテスト"""
+        # Given
+        batch_processor.retry_wait_seconds = 0
+        mock_agent.analyze_drawing.side_effect = Exception("解析エラー")
+        
+        # When
+        summary = batch_processor.run(mock_agent)
+        
+        # Then
+        assert summary["successful_files"] == 0
+        assert summary["error_files"] == len(sample_images)
+        assert summary["report_path"] is None

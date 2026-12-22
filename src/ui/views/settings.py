@@ -1,19 +1,20 @@
-# src/ui/pages/settings.py
+# src/ui/views/settings.py
 
-import streamlit as st
-import pandas as pd
-import time
-from pathlib import Path
-from datetime import datetime
+import os
 import sys
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
 
 # プロジェクトルートをパスに追加
 project_root = Path(__file__).parent.parent.parent.parent
 sys.path.append(str(project_root))
 
-from src.utils.config import SystemConfig
+from src.utils.config import API_KEY_ENV_VAR, API_KEY_PLACEHOLDER, DEFAULT_MODEL, RETIRED_MODELS
 from src.utils.database import DatabaseManager
-from src.ui.components import NotificationManager, MetricsDisplay
+from src.ui.components import NotificationManager
 
 def show():
     """設定ページを表示"""
@@ -36,6 +37,18 @@ def show():
     with tab4:
         show_advanced_settings_tab()
 
+# 最大出力トークン数の入力範囲
+MIN_OUTPUT_TOKENS = 500
+MAX_OUTPUT_TOKENS = 128000
+OUTPUT_TOKENS_STEP = 500
+
+# 画像の解像度指定の選択肢
+IMAGE_DETAIL_OPTIONS = ["high", "original", "auto", "low"]
+
+# APIキー表示時に末尾から見せる文字数
+API_KEY_VISIBLE_SUFFIX = 4
+
+
 def show_api_settings_tab():
     """API設定タブ"""
     
@@ -52,91 +65,91 @@ def show_api_settings_tab():
         # APIキー設定
         st.markdown("### 🗝️ APIキー")
         
-        current_api_key = config.get('openai.api_key', '')
-        masked_key = current_api_key[:8] + '*' * (len(current_api_key) - 12) + current_api_key[-4:] if len(current_api_key) > 12 else current_api_key
+        current_api_key = config.get_api_key()
         
         # APIキー表示
-        if current_api_key and current_api_key != 'your-openai-api-key-here':
-            st.success(f"✅ APIキー設定済み: {masked_key}")
+        if current_api_key:
+            source = f"環境変数 {API_KEY_ENV_VAR}" if os.environ.get(API_KEY_ENV_VAR) else "config.yaml"
+            st.success(f"✅ APIキー設定済み（{source}）: ***{current_api_key[-API_KEY_VISIBLE_SUFFIX:]}")
         else:
-            st.warning("⚠️ APIキーが設定されていません")
+            st.warning(f"⚠️ APIキーが設定されていません（環境変数 {API_KEY_ENV_VAR} でも設定できます）")
         
         # APIキー入力
         new_api_key = st.text_input(
             "新しいAPIキー:",
             type="password",
-            help="OpenAI APIキーを入力してください",
+            help="OpenAI APIキーを入力してください（config.yaml に保存されます）",
             placeholder="sk-..."
         )
         
         if st.button("🔄 APIキー更新"):
-            if new_api_key and new_api_key.startswith('sk-'):
-                config.update('openai.api_key', new_api_key)
+            if new_api_key and new_api_key.strip():
+                config.update('openai.api_key', new_api_key.strip())
                 NotificationManager.show_success("APIキーを更新しました")
                 st.rerun()
             else:
-                NotificationManager.show_error("有効なAPIキーを入力してください")
+                NotificationManager.show_error("APIキーを入力してください")
         
         # モデル設定
         st.markdown("### 🤖 モデル設定")
         
-        model_options = [
-            "gpt-4-vision-preview",
-            "gpt-4",
-            "gpt-4-turbo"
-        ]
+        configured_model = config.get('openai.model') or DEFAULT_MODEL
+        if configured_model in RETIRED_MODELS:
+            st.warning(
+                f"⚠️ 設定されているモデル `{configured_model}` は提供終了しています。"
+                f"`{DEFAULT_MODEL}` で解析します。下の欄を更新して保存してください。"
+            )
         
-        current_model = config.get('openai.model', 'gpt-4-vision-preview')
-        selected_model = st.selectbox(
+        selected_model = st.text_input(
             "使用モデル:",
-            model_options,
-            index=model_options.index(current_model) if current_model in model_options else 0,
-            help="解析に使用するAIモデルを選択"
+            value=config.get_model(),
+            help=f"画像入力に対応したOpenAIのモデルIDを入力（デフォルト: {DEFAULT_MODEL}）"
         )
         
         # パラメータ設定
         col_param1, col_param2 = st.columns(2)
         
         with col_param1:
-            temperature = st.slider(
-                "Temperature:",
-                min_value=0.0,
-                max_value=1.0,
-                value=config.get('openai.temperature', 0.1),
-                step=0.1,
-                help="低いほど一貫した結果（推奨: 0.1）"
+            current_detail = config.get('openai.image_detail', IMAGE_DETAIL_OPTIONS[0])
+            image_detail = st.selectbox(
+                "画像の解像度指定:",
+                IMAGE_DETAIL_OPTIONS,
+                index=IMAGE_DETAIL_OPTIONS.index(current_detail) if current_detail in IMAGE_DETAIL_OPTIONS else 0,
+                help="high: 高解像度で解析（推奨） / original: 元の解像度（対応モデルのみ） / low: 低コスト"
             )
         
         with col_param2:
+            current_max_tokens = int(config.get('openai.max_tokens', MIN_OUTPUT_TOKENS))
             max_tokens = st.number_input(
-                "最大トークン数:",
-                min_value=500,
-                max_value=4000,
-                value=config.get('openai.max_tokens', 2000),
-                help="APIリクエストの最大トークン数"
+                "最大出力トークン数:",
+                min_value=MIN_OUTPUT_TOKENS,
+                max_value=MAX_OUTPUT_TOKENS,
+                value=min(max(current_max_tokens, MIN_OUTPUT_TOKENS), MAX_OUTPUT_TOKENS),
+                step=OUTPUT_TOKENS_STEP,
+                help="推論トークンを含む出力の上限。小さすぎると結果が途中で打ち切られます"
             )
         
         # API設定保存
         if st.button("💾 API設定保存", type="primary"):
-            config.update('openai.model', selected_model)
-            config.update('openai.temperature', temperature)
-            config.update('openai.max_tokens', max_tokens)
-            NotificationManager.show_success("API設定を保存しました")
+            if selected_model.strip():
+                config.set('openai.model', selected_model.strip())
+                config.set('openai.image_detail', image_detail)
+                config.set('openai.max_tokens', int(max_tokens))
+                config.save()
+                NotificationManager.show_success("API設定を保存しました")
+            else:
+                NotificationManager.show_error("モデルIDを入力してください")
     
     with col2:
         # API接続テスト
         st.markdown("### 🔍 接続テスト")
         
-        if st.button("🧪 API接続テスト", use_container_width=True):
+        if st.button("🧪 API接続テスト", width='stretch'):
             test_api_connection()
         
         # API使用量情報
         st.markdown("### 📊 使用量情報")
-        
-        if current_api_key and current_api_key != 'your-openai-api-key-here':
-            show_api_usage_info()
-        else:
-            st.info("APIキーを設定すると使用量情報を表示できます")
+        st.info("使用量と料金はOpenAIのダッシュボード（Usage）で確認してください")
         
         # APIキー管理のヒント
         with st.expander("💡 APIキー管理のコツ", expanded=False):
@@ -153,65 +166,28 @@ def show_api_settings_tab():
             """)
 
 def test_api_connection():
-    """API接続をテスト"""
+    """API接続をテスト（設定中のモデルが利用できるかを確認する）"""
     
     try:
         config = st.session_state.config
-        api_key = config.get('openai.api_key')
+        api_key = config.get_api_key()
         
-        if not api_key or api_key == 'your-openai-api-key-here':
+        if not api_key:
             NotificationManager.show_error("APIキーが設定されていません")
             return
         
+        model = config.get_model()
         with st.spinner("API接続をテスト中..."):
             import openai
             client = openai.OpenAI(api_key=api_key)
             
-            # 簡単なテストリクエスト
-            response = client.chat.completions.create(
-                model="gpt-3.5-turbo",
-                messages=[{"role": "user", "content": "Hello"}],
-                max_tokens=10
-            )
+            # モデル情報の取得（トークンを消費しない）
+            client.models.retrieve(model)
             
-            NotificationManager.show_success("✅ API接続テスト成功")
-            st.text(f"レスポンス: {response.choices[0].message.content}")
+            NotificationManager.show_success(f"✅ API接続テスト成功（モデル: {model}）")
     
     except Exception as e:
         NotificationManager.show_error(f"❌ API接続テスト失敗: {str(e)}")
-
-def show_api_usage_info():
-    """API使用量情報を表示"""
-    
-    try:
-        config = st.session_state.config
-        api_key = config.get('openai.api_key')
-        
-        if not api_key or api_key == 'your-openai-api-key-here':
-            return
-        
-        # 注意: OpenAI APIの使用量情報取得は現在のSDKでは直接サポートされていません
-        # 代わりにダミーデータを表示します
-        
-        # 使用量表示
-        col1, col2, col3, col4 = st.columns(4)
-        
-        with col1:
-            st.metric("今月の使用量", "$25.50")
-        
-        with col2:
-            st.metric("今日の使用量", "$2.75")
-        
-        with col3:
-            st.metric("リクエスト数", "125回")
-        
-        with col4:
-            st.metric("平均コスト", "$0.204/req")
-        
-        st.info("注: 実際の使用量情報はOpenAIダッシュボードで確認してください")
-    
-    except Exception as e:
-        st.error(f"使用量情報取得エラー: {e}")
 
 def show_system_settings_tab():
     """システム設定タブ"""
@@ -368,19 +344,19 @@ def show_database_management_tab():
     with col1:
         st.markdown("### 🔧 データベース操作")
         
-        if st.button("🧹 データベース最適化", use_container_width=True):
+        if st.button("🧹 データベース最適化", width='stretch'):
             optimize_database()
         
-        if st.button("🔍 整合性チェック", use_container_width=True):
+        if st.button("🔍 整合性チェック", width='stretch'):
             check_database_integrity()
         
-        if st.button("📊 統計更新", use_container_width=True):
+        if st.button("📊 統計更新", width='stretch'):
             update_database_statistics()
     
     with col2:
         st.markdown("### 💾 バックアップ・復元")
         
-        if st.button("💾 バックアップ作成", use_container_width=True):
+        if st.button("💾 バックアップ作成", width='stretch'):
             create_database_backup()
         
         # バックアップファイル一覧
@@ -401,7 +377,7 @@ def show_database_management_tab():
         )
     
     with col2:
-        if st.button("🗑️ 古いデータ削除", use_container_width=True):
+        if st.button("🗑️ 古いデータ削除", width='stretch'):
             cleanup_old_data(cleanup_days)
 
 def show_database_info():
@@ -444,7 +420,7 @@ def show_database_info():
                 })
             
             df = pd.DataFrame(table_data)
-            st.dataframe(df, use_container_width=True, hide_index=True)
+            st.dataframe(df, width='stretch', hide_index=True)
     
     except Exception as e:
         st.error(f"データベース情報取得エラー: {e}")
@@ -555,7 +531,7 @@ def show_backup_files():
                         })
                     
                     df = pd.DataFrame(backup_data)
-                    st.dataframe(df, use_container_width=True, hide_index=True)
+                    st.dataframe(df, width='stretch', hide_index=True)
                 else:
                     st.info("バックアップファイルがありません")
             else:
@@ -718,15 +694,15 @@ def show_advanced_settings_tab():
     col1, col2, col3 = st.columns(3)
     
     with col1:
-        if st.button("📥 設定エクスポート", use_container_width=True):
+        if st.button("📥 設定エクスポート", width='stretch'):
             export_settings()
     
     with col2:
-        if st.button("📤 設定インポート", use_container_width=True):
+        if st.button("📤 設定インポート", width='stretch'):
             show_import_settings()
     
     with col3:
-        if st.button("🔄 設定リセット", use_container_width=True):
+        if st.button("🔄 設定リセット", width='stretch'):
             reset_settings()
 
 def export_settings():
@@ -738,7 +714,7 @@ def export_settings():
         # APIキーは除外してエクスポート
         export_config = config.config.copy()
         if 'openai' in export_config and 'api_key' in export_config['openai']:
-            export_config['openai']['api_key'] = 'your-openai-api-key-here'
+            export_config['openai']['api_key'] = API_KEY_PLACEHOLDER
         
         import yaml
         config_yaml = yaml.dump(export_config, default_flow_style=False, allow_unicode=True)

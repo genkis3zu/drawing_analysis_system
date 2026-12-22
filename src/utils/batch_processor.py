@@ -3,10 +3,9 @@
 import time
 import logging
 from pathlib import Path
-from typing import Dict, List, Any, Optional, Callable, Tuple
+from typing import Dict, List, Any, Optional, Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-import json
 
 from ..core.agent import DrawingAnalysisAgent
 from ..models.analysis_result import AnalysisResult
@@ -32,6 +31,7 @@ class BatchProcessor:
                 - batch_size: バッチサイズ（デフォルト: 10）
                 - supported_formats: サポート形式（デフォルト: ['.png', '.jpg', '.jpeg']）
                 - retry_count: リトライ回数（デフォルト: 2）
+                - retry_wait_seconds: リトライ前の待機秒数（デフォルト: 1.0）
         
         Raises:
             ValueError: 無効な設定値の場合
@@ -44,6 +44,7 @@ class BatchProcessor:
         self.batch_size = config.get("batch_size", 10)
         self.supported_formats = config.get("supported_formats", [".png", ".jpg", ".jpeg"])
         self.retry_count = config.get("retry_count", 2)
+        self.retry_wait_seconds = config.get("retry_wait_seconds", 1.0)
         
         # ディレクトリ作成
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -125,9 +126,15 @@ class BatchProcessor:
             self.logger.warning("処理対象の画像ファイルが見つかりません")
             return []
         
-        # 統計初期化
-        self.processing_stats["start_time"] = datetime.now()
-        self.processing_stats["total_files"] = len(image_files)
+        # 統計初期化（同じインスタンスで再実行しても前回の結果が混ざらないようにする）
+        self.processing_stats = {
+            "start_time": datetime.now(),
+            "end_time": None,
+            "total_files": len(image_files),
+            "successful_files": 0,
+            "failed_files": 0,
+            "errors": []
+        }
         
         results = []
         
@@ -204,10 +211,10 @@ class BatchProcessor:
                 
                 if attempt == self.retry_count:
                     self.logger.error(f"最大試行回数に達しました: {file_path.name}")
-                    return None
+                    raise
                 
                 # リトライ前の待機
-                time.sleep(1)
+                time.sleep(self.retry_wait_seconds)
         
         return None
     
@@ -290,18 +297,64 @@ class BatchProcessor:
         self.logger.info(f"バッチ処理結果を保存しました: {result_path}")
         return result_path
     
-    def process_directory(
+    def run(
         self,
-        input_directory: str,
-        output_directory: str,
-        auto_product_type: bool = True,
-        default_product_type: Optional[str] = None,
-        error_handling: str = "続行",
-        output_formats: List[str] = ["JSON", "Excel"],
-        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None
+        agent: DrawingAnalysisAgent,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None
     ) -> Dict[str, Any]:
-        """ディレクトリ内の図面を一括処理（レガシーメソッド）"""
+        """バッチ処理を実行し、Excelレポートの保存まで行う
         
-        # レガシーメソッド - 新しいprocess_batchメソッドを使用することを推奨
-        self.logger.warning("process_directoryは非推奨です。process_batchメソッドを使用してください")
-        return {"total_files": 0, "successful_files": 0, "error_files": 0}
+        Args:
+            agent: 図面解析エージェント
+            progress_callback: 進捗コールバック関数 (current, total, filename)
+            
+        Returns:
+            Dict[str, Any]: 処理サマリー。以下のキーを含む：
+                - total_files / successful_files / error_files: ファイル数
+                - success_rate: 成功率（0.0-1.0）
+                - average_confidence: 平均信頼度（0.0-1.0）
+                - total_time: 処理時間（秒）
+                - file_results: ファイルごとの結果（file_path, success, confidence, field_count, error）
+                - errors: エラー一覧（file, error, timestamp）
+                - report_path: Excelレポートのパス（成功が0件の場合は None）
+        """
+        results = self.process_batch(agent, progress_callback=progress_callback)
+        statistics = self.generate_statistics(results)
+        
+        report_path: Optional[Path] = None
+        if any(result is not None for result in results):
+            report_path = self.save_results(results)
+        
+        file_results = [
+            {
+                "file_path": result.drawing_path,
+                "success": True,
+                "confidence": result.confidence_score,
+                "field_count": len(result.extracted_data),
+                "error": None
+            }
+            for result in results if result is not None
+        ]
+        file_results.extend(
+            {
+                "file_path": error["file"],
+                "success": False,
+                "confidence": 0.0,
+                "field_count": 0,
+                "error": error["error"]
+            }
+            for error in statistics["errors"]
+        )
+        file_results.sort(key=lambda item: item["file_path"])
+        
+        return {
+            "total_files": statistics["total_files"],
+            "successful_files": statistics["successful_files"],
+            "error_files": statistics["failed_files"],
+            "success_rate": statistics["success_rate"],
+            "average_confidence": statistics["average_confidence"],
+            "total_time": statistics["processing_time"],
+            "file_results": file_results,
+            "errors": statistics["errors"],
+            "report_path": str(report_path) if report_path else None
+        }

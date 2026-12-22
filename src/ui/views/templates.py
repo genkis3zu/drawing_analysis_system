@@ -1,4 +1,4 @@
-# src/ui/pages/templates.py
+# src/ui/views/templates.py
 
 import streamlit as st
 import pandas as pd
@@ -89,7 +89,7 @@ def show_template_list(db_manager: DatabaseManager):
     
     if template_data:
         df = pd.DataFrame(template_data)
-        st.dataframe(df, use_container_width=True)
+        st.dataframe(df, width='stretch')
         
         # テンプレート選択
         selected_template_id = st.selectbox(
@@ -103,17 +103,17 @@ def show_template_list(db_manager: DatabaseManager):
             
             col1, col2, col3 = st.columns(3)
             with col1:
-                if st.button("詳細表示", use_container_width=True):
+                if st.button("詳細表示", width='stretch'):
                     st.session_state.template_action = 'view'
                     st.rerun()
             
             with col2:
-                if st.button("編集", use_container_width=True):
+                if st.button("編集", width='stretch'):
                     st.session_state.template_action = 'edit'
                     st.rerun()
             
             with col3:
-                if st.button("削除", use_container_width=True, type="primary", help="このテンプレートを削除します"):
+                if st.button("削除", width='stretch', type="primary", help="このテンプレートを削除します"):
                     if delete_template(db_manager, selected_template_id):
                         st.success("テンプレートを削除しました")
                         st.rerun()
@@ -238,7 +238,7 @@ def show_template_details(db_manager: DatabaseManager, template_id: str):
         })
     
     if field_data:
-        st.dataframe(pd.DataFrame(field_data), use_container_width=True)
+        st.dataframe(pd.DataFrame(field_data), width='stretch')
     
     # レイアウト特徴
     if template.get('layout_features'):
@@ -471,7 +471,7 @@ def show_template_statistics(db_manager: DatabaseManager):
                 title="製品タイプ別テンプレート数"
             )
             
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
         
         # テンプレート使用状況
         st.subheader("テンプレート使用状況")
@@ -497,7 +497,7 @@ def show_template_statistics(db_manager: DatabaseManager):
             
             if usage_data:
                 usage_df = pd.DataFrame(usage_data)
-                st.dataframe(usage_df, use_container_width=True)
+                st.dataframe(usage_df, width='stretch')
                 
                 # 使用回数グラフ
                 fig = px.pie(
@@ -507,7 +507,7 @@ def show_template_statistics(db_manager: DatabaseManager):
                     title="テンプレート使用割合"
                 )
                 
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width='stretch')
             else:
                 st.info("テンプレート使用データがありません")
     
