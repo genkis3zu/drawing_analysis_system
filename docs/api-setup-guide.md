@@ -12,34 +12,9 @@
 4. **Create new secret key**をクリック
 5. 生成されたAPIキーをコピー（一度しか表示されません）
 
-### 2. 設定ファイルの作成
+### 2. APIキーの設定（環境変数を推奨）
 
-システムは `config.yaml` ファイルから設定を読み込みます：
-
-```bash
-# config.yamlにAPIキーを設定
-cp config.yaml.example config.yaml
-```
-
-### 3. APIキーの設定
-
-`config.yaml` を編集してAPIキーを設定：
-
-```yaml
-openai:
-  api_key: "your-actual-api-key-here"  # 取得したAPIキーを入力
-  model: "gpt-4-vision-preview"
-  max_tokens: 2000
-  temperature: 0.1
-```
-
-**⚠️ 重要**: 
-- 実際のAPIキーに置き換えてください
-- APIキーは秘密情報です。絶対に共有しないでください
-
-### 4. 環境変数での設定（推奨）
-
-より安全な方法として、環境変数での設定も可能です：
+システムは環境変数 `OPENAI_API_KEY` を最優先で読み込みます。APIキーをファイルに残さずに済むため、この方法を推奨します。
 
 #### Windows（PowerShell）
 ```powershell
@@ -56,29 +31,39 @@ set OPENAI_API_KEY=your-actual-api-key-here
 export OPENAI_API_KEY="your-actual-api-key-here"
 ```
 
-環境変数を使用する場合、`config.yaml`の設定：
+### 3. 設定ファイルで設定する場合
+
+`config.yaml` は初回起動時に自動作成されます。サンプルから作成する場合：
+
+```bash
+cp config.yaml.example config.yaml
+```
+
+`config.yaml` を編集してAPIキーを設定します（Web UIの「システム設定」ページからも設定できます）：
+
 ```yaml
 openai:
-  api_key: ${OPENAI_API_KEY}  # 環境変数から取得
-  model: "gpt-4-vision-preview"
-  max_tokens: 2000
-  temperature: 0.1
+  api_key: "your-actual-api-key-here"  # 取得したAPIキーを入力
+  model: "gpt-5.5"                     # 画像入力に対応したモデルID
+  max_tokens: 8000                     # 出力トークン上限（推論トークンを含む）
 ```
+
+**⚠️ 重要**: 
+- `config.yaml` は `.gitignore` 済みですが、APIキーは秘密情報です。絶対に共有・コミットしないでください
+- `temperature` は指定しないでください（推論モデルはデフォルト値以外を受け付けません）
+- 提供終了した `gpt-4-vision-preview` が設定されている場合は、自動的にデフォルトモデルで解析します
+
+### 4. モデルの変更
+
+`openai.model` に、画像入力に対応したOpenAIのモデルIDを指定します。利用可能なモデルと料金は[OpenAIのモデル一覧](https://platform.openai.com/docs/models)で確認してください。
 
 ### 5. 設定確認
 
-設定が正しく行われているか確認：
-
 ```bash
-py main.py status
+python main.py status
 ```
 
-成功すると以下のような出力が表示されます：
-```
-✅ OpenAI API接続: 正常
-✅ 設定ファイル: 読み込み完了
-✅ データベース: 接続成功
-```
+`[API] API設定` の欄に `[OK] OpenAI API: 設定済み` と使用モデルが表示されれば設定完了です。Web UIの「システム設定」→「API接続テスト」で、設定中のモデルが実際に利用できるかを確認できます。
 
 ## トラブルシューティング
 
@@ -95,8 +80,8 @@ py main.py status
 - プランのアップグレードを検討
 
 #### "Model not found"
-- 指定したモデルが利用可能か確認
-- アカウントでGPT-4 Visionが使用可能か確認
+- `openai.model` のモデルIDが正しいか確認
+- アカウントでそのモデルが利用可能か確認
 
 ### 設定ファイル関連
 
@@ -113,7 +98,7 @@ cp config.yaml.example config.yaml
 
 1. **APIキーの管理**
    - APIキーをGitにコミットしない
-   - `.gitignore`に`config.yaml`を追加済み
+   - `.gitignore`に`config.yaml`を追加済み（環境変数での設定を推奨）
    - 定期的にAPIキーをローテーション
 
 2. **アクセス制御**
@@ -126,13 +111,13 @@ cp config.yaml.example config.yaml
 
 ## 料金について
 
-- GPT-4 Visionは使用量に応じて課金されます
+- OpenAI APIは使用量（入出力トークン数）に応じて課金されます。解析結果の「使用トークン」で1枚あたりの消費量を確認できます
 - 詳細は[OpenAI Pricing](https://openai.com/pricing)を確認
-- システムの`batch_size`設定で使用量を調整可能
+- `openai.image_detail` を `low` にすると画像のトークン消費を抑えられます（細かい文字の精度は下がります）
 
 ## サポート
 
 設定で問題が発生した場合：
 1. このガイドのトラブルシューティングを確認
-2. `logs/main.log`でエラー詳細を確認
+2. `logs/drawing_analysis.log`でエラー詳細を確認
 3. OpenAI Platform のステータスページを確認
