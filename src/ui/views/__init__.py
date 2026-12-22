@@ -1,4 +1,4 @@
-# src/ui/pages/__init__.py
+# src/ui/views/__init__.py
 
 """
 Streamlit ページモジュール

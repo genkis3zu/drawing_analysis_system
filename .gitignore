@@ -216,3 +216,19 @@ lpt6
 lpt7
 lpt8
 lpt9
+# ---- A4図面解析システム固有 ----
+# APIキーを含むローカル設定（config.yaml.example をコピーして作成）
+config.yaml
+# 実行時に生成されるデータ
+database/*.db
+!database/.gitkeep
+database/backups/
+logs/
+data/input/*
+data/output/*
+data/temp/*
+data/excel_output/*
+data/excel_templates/
+!data/**/.gitkeep
+# Claude Code のローカル設定
+.claude/settings.local.json

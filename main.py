@@ -13,19 +13,48 @@ Usage:
 
 import sys
 import argparse
+import importlib.util
 import logging
 import subprocess
 from pathlib import Path
 import os
-from typing import Optional, Dict, Any, List
+from typing import List, Optional
 
 # プロジェクトルートをパスに追加
 PROJECT_ROOT = Path(__file__).parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.utils.config import SystemConfig
+from src.utils.config import CONFIG_PATH_ENV_VAR, SystemConfig
 from src.utils.database import DatabaseManager
-from src.utils.file_handler import FileHandler
+
+# 必須パッケージ（pipのパッケージ名 -> import名）
+REQUIRED_PACKAGES = {
+    'openai': 'openai',
+    'streamlit': 'streamlit',
+    'pandas': 'pandas',
+    'numpy': 'numpy',
+    'opencv-python': 'cv2',
+    'Pillow': 'PIL',
+    'pdf2image': 'pdf2image',
+    'openpyxl': 'openpyxl',
+    'PyYAML': 'yaml',
+    'plotly': 'plotly'
+}
+
+# Streamlitのデフォルトポート番号
+DEFAULT_UI_PORT = 8501
+
+# バッチ結果表示で列挙するエラーの最大件数
+MAX_DISPLAYED_ERRORS = 5
+
+
+def find_missing_packages() -> List[str]:
+    """インストールされていない必須パッケージを返す"""
+    return [
+        package for package, import_name in REQUIRED_PACKAGES.items()
+        if importlib.util.find_spec(import_name) is None
+    ]
+
 
 def setup_logging(config: SystemConfig):
     """ログ設定"""
@@ -77,8 +106,12 @@ def init_project_structure():
     
     return True
 
-def run_streamlit_app():
-    """Streamlit アプリケーションを起動"""
+def run_streamlit_app(port: int = DEFAULT_UI_PORT):
+    """Streamlit アプリケーションを起動
+    
+    Args:
+        port: Streamlitのポート番号
+    """
     
     try:
         streamlit_path = PROJECT_ROOT / "src" / "ui" / "streamlit_app.py"
@@ -91,16 +124,15 @@ def run_streamlit_app():
         cmd = [
             sys.executable, "-m", "streamlit", "run",
             str(streamlit_path),
-            "--server.port", "8501",
+            "--server.port", str(port),
             "--server.address", "0.0.0.0",
             "--browser.gatherUsageStats", "false",
             "--server.fileWatcherType", "none"
         ]
         
         print("[START] A4図面解析システムを起動しています...")
-        print("   URL: http://localhost:8501")
+        print(f"   URL: http://localhost:{port}")
         print("   [STOP] 停止: Ctrl+C")
-        print("   ヘルプ: http://localhost:8501 にアクセス後、サイドバーを確認")
         print("-" * 60)
         
         # Streamlit実行
@@ -118,13 +150,23 @@ def run_streamlit_app():
         print(f"[ERROR] Streamlit起動エラー: {e}")
         return False
 
-def run_batch_processing(input_dir: Optional[str] = None, output_dir: Optional[str] = None, **options):
-    """バッチ処理を実行"""
+def run_batch_processing(
+    config: SystemConfig,
+    input_dir: Optional[str] = None,
+    output_dir: Optional[str] = None
+) -> bool:
+    """バッチ処理を実行
+    
+    Args:
+        config: システム設定
+        input_dir: 入力ディレクトリ。None の場合は設定値を使用
+        output_dir: 出力ディレクトリ。None の場合は設定値を使用
+        
+    Returns:
+        bool: 1件以上の解析に成功した場合 True
+    """
     
     try:
-        # 設定読み込み
-        config = SystemConfig()
-        
         # ディレクトリ設定
         input_dir_path = input_dir or config.get('files.input_directory', 'data/input')
         output_dir_path = output_dir or config.get('files.output_directory', 'data/output')
@@ -132,72 +174,79 @@ def run_batch_processing(input_dir: Optional[str] = None, output_dir: Optional[s
         print(f"[INPUT] 入力ディレクトリ: {input_dir_path}")
         print(f"[OUTPUT] 出力ディレクトリ: {output_dir_path}")
         
-        # 入力ファイルチェック
-        input_path = Path(input_dir_path)
-        if not input_path.exists():
+        # 入力ディレクトリチェック
+        if not Path(input_dir_path).is_dir():
             print(f"[ERROR] 入力ディレクトリが存在しません: {input_dir_path}")
             return False
         
+        from src.core.agent import create_agent_from_config
+        from src.utils.batch_processor import BatchProcessor
+        
+        processing_config = config.get_processing_config()
+        supported_formats = config.get_supported_formats()
+        
+        processor = BatchProcessor({
+            'input_dir': input_dir_path,
+            'output_dir': output_dir_path,
+            'max_workers': processing_config['max_workers'],
+            'batch_size': processing_config['batch_size'],
+            'supported_formats': supported_formats,
+            'retry_count': processing_config['retry_attempts']
+        })
+        
         # 対応ファイル検索
-        file_handler = FileHandler()
-        supported_formats = config.get('files.supported_formats', ['.jpg', '.png', '.pdf'])
-        
-        input_files = []
-        for ext in supported_formats:
-            input_files.extend(input_path.glob(f"*{ext}"))
-            input_files.extend(input_path.glob(f"*{ext.upper()}"))
-        
+        input_files = processor.discover_images()
         if not input_files:
-            print(f"[WARN] 処理対象ファイルが見つかりません")
+            print("[WARN] 処理対象ファイルが見つかりません")
             print(f"   対応形式: {', '.join(supported_formats)}")
             return False
         
         print(f"[SCAN] 処理対象: {len(input_files)}ファイル")
-        print("[PROCESSING] バッチ処理を開始します...")
-        
-        # バッチ処理実行
-        from src.core.agent import create_agent_from_config
-        from src.utils.batch_processor import BatchProcessor
         
         agent = create_agent_from_config(config)
+        print(f"[PROCESSING] バッチ処理を開始します... (モデル: {agent.model})")
         
-        # 設定から処理設定を取得
-        processing_config = config.get_processing_config()
-        batch_size = processing_config.get('batch_size', 10)
-        max_workers = processing_config.get('max_workers', 4)
+        def show_progress(current: int, total: int, filename: str) -> None:
+            print(f"   [{current}/{total}] {filename}")
         
-        processor = BatchProcessor(agent, batch_size=batch_size, max_workers=max_workers)
-        
-        results = processor.process_directory(input_dir_path, output_dir_path)
+        summary = processor.run(agent, progress_callback=show_progress)
         
         # 結果表示
         print("\n" + "=" * 50)
         print("[RESULTS] バッチ処理結果")
         print("=" * 50)
-        print(f"総ファイル数: {results.get('total_files', 0)}")
-        print(f"処理成功: {results.get('processed', 0)}")
-        print(f"処理失敗: {len(results.get('errors', []))}")
-        print(f"処理時間: {results.get('processing_time', 0):.1f}秒")
+        print(f"総ファイル数: {summary['total_files']}")
+        print(f"処理成功: {summary['successful_files']}")
+        print(f"処理失敗: {summary['error_files']}")
+        print(f"平均信頼度: {summary['average_confidence']:.1%}")
+        print(f"処理時間: {summary['total_time']:.1f}秒")
         
-        if results.get('errors'):
+        if summary['report_path']:
+            print(f"Excelレポート: {summary['report_path']}")
+        
+        errors = summary['errors']
+        if errors:
             print("\n[ERROR] エラー詳細:")
-            for error in results['errors'][:5]:  # 最初の5件
+            for error in errors[:MAX_DISPLAYED_ERRORS]:
                 print(f"   - {error.get('file', '不明')}: {error.get('error', '不明なエラー')}")
             
-            if len(results['errors']) > 5:
-                print(f"   ... 他{len(results['errors']) - 5}件のエラー")
+            if len(errors) > MAX_DISPLAYED_ERRORS:
+                print(f"   ... 他{len(errors) - MAX_DISPLAYED_ERRORS}件のエラー")
         
-        return True
+        return summary['successful_files'] > 0
         
     except Exception as e:
         print(f"[ERROR] バッチ処理エラー: {e}")
         return False
 
-def show_system_status():
-    """システム状態を表示"""
+def show_system_status(config: SystemConfig):
+    """システム状態を表示
+    
+    Args:
+        config: システム設定
+    """
     
     try:
-        config = SystemConfig()
         
         print("[STATUS] A4図面解析システム 状態確認")
         print("=" * 60)
@@ -252,32 +301,25 @@ def show_system_status():
         
         # API設定
         print("\n[API] API設定")
-        api_key = config.get('openai.api_key', '')
-        if api_key and api_key != 'your-openai-api-key-here':
+        api_key = config.get_api_key()
+        if api_key:
             print(f"   [OK] OpenAI API: 設定済み (***{api_key[-4:]})")
         else:
-            print("   [ERROR] OpenAI API: 未設定")
+            print("   [ERROR] OpenAI API: 未設定（環境変数 OPENAI_API_KEY または config.yaml）")
         
-        print(f"   モデル: {config.get('openai.model', 'gpt-4-vision-preview')}")
+        print(f"   モデル: {config.get_model()}")
         
         # 依存関係チェック
         print("\n[PACKAGES] 依存関係")
-        required_packages = [
-            'openai', 'streamlit', 'pandas', 'opencv-python', 
-            'Pillow', 'openpyxl', 'PyYAML'
-        ]
-        
-        missing = []
-        for package in required_packages:
-            try:
-                __import__(package.replace('-', '_'))
-                print(f"   [OK] {package}: インストール済み")
-            except ImportError:
+        missing = find_missing_packages()
+        for package in REQUIRED_PACKAGES:
+            if package in missing:
                 print(f"   [ERROR] {package}: 未インストール")
-                missing.append(package)
+            else:
+                print(f"   [OK] {package}: インストール済み")
         
         if missing:
-            print(f"\n[INSTALL] 不足パッケージのインストール:")
+            print("\n[INSTALL] 不足パッケージのインストール:")
             print(f"   pip install {' '.join(missing)}")
         
         return len(missing) == 0
@@ -286,8 +328,12 @@ def show_system_status():
         print(f"[ERROR] システム状態確認エラー: {e}")
         return False
 
-def setup_system():
-    """システムセットアップ"""
+def setup_system(config: SystemConfig):
+    """システムセットアップ
+    
+    Args:
+        config: システム設定
+    """
     
     print("[SETUP] A4図面解析システム セットアップ")
     print("=" * 60)
@@ -299,7 +345,6 @@ def setup_system():
         
         # 2. 設定ファイル確認・作成
         print("\n[2] 設定ファイルを確認...")
-        config = SystemConfig()
         
         if config.validate():
             print("   [OK] 設定ファイルは有効です")
@@ -310,7 +355,7 @@ def setup_system():
         print("\n[3] データベースを初期化...")
         try:
             db_config = config.get_database_config()
-            db_manager = DatabaseManager(db_config['path'])
+            DatabaseManager(db_config['path'])
             print("   [OK] データベース初期化完了")
         except Exception as e:
             print(f"   [ERROR] データベース初期化エラー: {e}")
@@ -329,7 +374,7 @@ def setup_system():
         print("\n" + "=" * 60)
         print("[OK] セットアップ完了!")
         print("\n[NEXT] 次のステップ:")
-        print("1. config.yaml でOpenAI APIキーを設定")
+        print("1. 環境変数 OPENAI_API_KEY または config.yaml でOpenAI APIキーを設定")
         print("2. python main.py ui でWebアプリを起動")
         print("3. data/samples/ のサンプル図面で動作確認")
         print("4. python main.py status でシステム状態を確認")
@@ -394,40 +439,24 @@ def create_sample_files():
 def check_dependencies() -> bool:
     """依存関係をチェック"""
     
-    required_packages = [
-        'openai',
-        'streamlit',
-        'pandas', 
-        'numpy',
-        'opencv-python',
-        'Pillow',
-        'openpyxl',
-        'PyYAML',
-        'plotly'
-    ]
-    
-    missing_packages = []
-    
-    for package in required_packages:
-        try:
-            # パッケージ名の正規化
-            import_name = package.replace('-', '_').replace('opencv_python', 'cv2')
-            __import__(import_name)
-        except ImportError:
-            missing_packages.append(package)
+    missing_packages = find_missing_packages()
     
     if missing_packages:
         print("   [ERROR] 不足している依存関係:")
         for package in missing_packages:
             print(f"      - {package}")
-        print(f"\n   [INSTALL] インストールコマンド:")
+        print("\n   [INSTALL] インストールコマンド:")
         print(f"      pip install {' '.join(missing_packages)}")
         return False
     
     return True
 
-def run_tests():
-    """基本的なテストを実行"""
+def run_tests(config: SystemConfig):
+    """基本的なテストを実行
+    
+    Args:
+        config: システム設定
+    """
     
     print("[TEST] システムテスト実行")
     print("=" * 40)
@@ -438,7 +467,6 @@ def run_tests():
     # テスト1: 設定ファイル読み込み
     tests_total += 1
     try:
-        config = SystemConfig()
         if config.validate():
             print("[OK] 設定ファイル読み込み")
             tests_passed += 1
@@ -450,7 +478,6 @@ def run_tests():
     # テスト2: データベース接続
     tests_total += 1
     try:
-        config = SystemConfig()
         db_manager = DatabaseManager(config.get('database.path'))
         db_info = db_manager.get_database_info()
         if db_info.get('exists', False):
@@ -465,7 +492,7 @@ def run_tests():
     tests_total += 1
     try:
         from src.utils.image_processor import A4ImageProcessor
-        processor = A4ImageProcessor()
+        A4ImageProcessor()
         print("[OK] 画像処理モジュール")
         tests_passed += 1
     except Exception as e:
@@ -475,7 +502,7 @@ def run_tests():
     tests_total += 1
     try:
         from src.utils.excel_manager import ExcelManager
-        excel_manager = ExcelManager()
+        ExcelManager()
         print("[OK] エクセル処理モジュール")
         tests_passed += 1
     except Exception as e:
@@ -534,7 +561,7 @@ def main():
     parser.add_argument(
         '--port',
         type=int,
-        default=8501,
+        default=DEFAULT_UI_PORT,
         help='Streamlitポート番号 (ui用)'
     )
     
@@ -542,7 +569,7 @@ def main():
     
     # 設定読み込み
     try:
-        os.environ['STREAMLIT_CONFIG_PATH'] = args.config
+        os.environ[CONFIG_PATH_ENV_VAR] = args.config
         config = SystemConfig(args.config)
         
         if args.verbose:
@@ -552,9 +579,7 @@ def main():
         
     except Exception as e:
         print(f"[ERROR] 設定ファイル読み込みエラー: {e}")
-        if args.command != 'setup':
-            print("[INFO] python main.py setup でセットアップを実行してください")
-            return 1
+        return 1
     
     # ログ設定
     logger = logging.getLogger(__name__)
@@ -564,22 +589,23 @@ def main():
         success = False
         
         if args.command == 'ui':
-            success = run_streamlit_app()
+            success = run_streamlit_app(port=args.port)
             
         elif args.command == 'batch':
             success = run_batch_processing(
+                config,
                 input_dir=args.input,
                 output_dir=args.output
             )
             
         elif args.command == 'setup':
-            success = setup_system()
+            success = setup_system(config)
             
         elif args.command == 'status':
-            success = show_system_status()
+            success = show_system_status(config)
             
         elif args.command == 'test':
-            success = run_tests()
+            success = run_tests(config)
         
         return 0 if success else 1
         
@@ -598,4 +624,4 @@ def main():
         return 1
 
 if __name__ == "__main__":
-    exit(main())
+    sys.exit(main())

@@ -1,14 +1,71 @@
 # API仕様書
 
-A4図面解析システムのAPI仕様書です。実装完了済みの主要3コンポーネントのAPIを中心に記載しています。
+A4図面解析システムのAPI仕様書です。
 
 ## 📋 目次
 
+- [図面解析API](#図面解析api)
 - [Excel管理API](#excel管理api)
 - [バッチ処理API](#バッチ処理api)  
 - [Streamlit WebUI API](#streamlit-webui-api)
 - [共通データモデル](#共通データモデル)
 - [エラーハンドリング](#エラーハンドリング)
+
+## 図面解析API
+
+### DrawingAnalysisAgent クラス
+
+図面画像をOpenAIの画像入力対応モデルに送信し、抽出結果を返すクラス。
+
+#### 作成
+
+通常は設定ファイルから作成します。モデル名・出力トークン上限などは `config.yaml` の `openai` セクションで指定します。
+
+```python
+from src.core.agent import create_agent_from_config
+from src.utils.config import SystemConfig
+
+config = SystemConfig()              # config.yaml（または環境変数 DRAWING_ANALYSIS_CONFIG のパス）
+agent = create_agent_from_config(config)
+```
+
+APIキーは環境変数 `OPENAI_API_KEY`（優先）または `config.yaml` の `openai.api_key` から読み込みます。未設定の場合は `ValueError` になります。
+
+#### analyze_drawing()
+
+```python
+def analyze_drawing(
+    self,
+    image_path: str,
+    request: Optional[DrawingAnalysisRequest] = None,
+    **options
+) -> AnalysisResult
+```
+
+**パラメータ:**
+- `image_path`: 図面ファイルのパス（PNG / JPEG / TIFF / PDF。PDFは1ページ目を解析）
+- `request`: 解析リクエストの詳細設定（省略時は図面から自動作成）
+
+**戻り値:**
+- `AnalysisResult`: 抽出データ・信頼度・処理メトリクス（API呼び出し回数、使用トークン数）
+
+**例外:**
+- `FileNotFoundError`: 図面ファイルが存在しない
+- `DrawingAnalysisError`: 画像を読み込めない、APIエラー、応答をJSONとして解釈できない、出力トークン上限で応答が打ち切られた
+
+**使用例:**
+
+```python
+from src.core.agent import DrawingAnalysisError
+
+try:
+    result = agent.analyze_drawing("data/samples/drawing.png")
+except DrawingAnalysisError as e:
+    print(f"解析失敗: {e}")
+else:
+    for name, field in result.extracted_data.items():
+        print(name, field.value, f"{field.confidence:.0%}")
+```
 
 ## Excel管理API
 
@@ -154,13 +211,45 @@ config = {
     "max_workers": 4,               # 最大並列実行数（デフォルト: 4）
     "batch_size": 10,               # バッチサイズ（デフォルト: 10）
     "supported_formats": [".png", ".jpg", ".jpeg"],  # 対応形式
-    "retry_count": 2                # リトライ回数（デフォルト: 2）
+    "retry_count": 2,               # リトライ回数（デフォルト: 2）
+    "retry_wait_seconds": 1.0       # リトライ前の待機秒数（デフォルト: 1.0）
 }
 
 processor = BatchProcessor(config)
 ```
 
 #### メソッド一覧
+
+##### run()
+
+バッチ処理の実行からExcelレポートの保存までをまとめて行います（`python main.py batch` とWeb UIのバッチ処理ページはこのメソッドを使用）。
+
+```python
+def run(
+    self,
+    agent: DrawingAnalysisAgent,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None
+) -> Dict[str, Any]
+```
+
+**戻り値:**
+
+```python
+{
+    "total_files": 10,
+    "successful_files": 9,
+    "error_files": 1,
+    "success_rate": 0.9,
+    "average_confidence": 0.87,
+    "total_time": 42.5,                 # 秒
+    "file_results": [                    # ファイルごとの結果
+        {"file_path": "...", "success": True, "confidence": 0.9, "field_count": 8, "error": None},
+        {"file_path": "...", "success": False, "confidence": 0.0, "field_count": 0, "error": "..."}
+    ],
+    "errors": [{"file": "...", "error": "...", "timestamp": "..."}],
+    "report_path": "data/output/batch_report_YYYYMMDD_HHMMSS.xlsx"  # 成功0件の場合は None
+}
+```
 
 ##### discover_images()
 
@@ -441,24 +530,15 @@ except BatchProcessingError as e:
     print(f"バッチ処理エラー: {e}")
 ```
 
-### エラーレスポンス形式
+#### DrawingAnalysisError
 
-APIエラーは以下の形式で返されます：
+図面解析（画像の読み込み・OpenAI API呼び出し・応答の解釈）に失敗した場合の例外。
 
 ```python
-{
-    "error": {
-        "type": "BatchProcessingError",
-        "message": "保存する有効な結果がありません",
-        "timestamp": "2025-07-20T10:30:00",
-        "context": {
-            "total_files": 10,
-            "successful_files": 0,
-            "failed_files": 10
-        }
-    }
-}
+from src.core.agent import DrawingAnalysisError
 ```
+
+バッチ処理では、ファイル単位の解析エラーは例外として伝播せず、リトライ後に `run()` の戻り値の `errors` / `file_results` に記録されます。
 
 ## 設定例
 
@@ -494,12 +574,5 @@ ui_config = {
 
 ## バージョン情報
 
-- **API Version**: 1.0.0
-- **実装完了日**: 2025-07-20
-- **テストカバレッジ**: 100% (主要3コンポーネント)
-- **TDD適用**: 完全適用
-
----
-
-**最終更新**: 2025年7月20日  
-**作成者**: Claude Code Development Team
+- **API Version**: 1.1.0
+- **最終更新**: 2026年12月22日

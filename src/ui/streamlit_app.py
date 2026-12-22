@@ -7,19 +7,14 @@ import logging
 import json
 from typing import Dict, Any, Optional, List, Tuple
 from datetime import datetime
-import tempfile
-from PIL import Image
-import io
 
 # プロジェクトルートをパスに追加
 project_root = Path(__file__).parent.parent.parent
 sys.path.append(str(project_root))
 
-from src.ui.pages import analysis, batch, settings, templates
+from src.ui.views import analysis, batch, settings, templates
 from src.utils.config import SystemConfig
-from src.ui import components
 from src.ui.components import ErrorLogger
-from src.models.drawing import ProductType
 
 # ページ設定
 st.set_page_config(
@@ -28,8 +23,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
     menu_items={
-        'Get Help': 'https://docs.company.com/drawing-analysis',
-        'Report a bug': 'mailto:support@company.com',
         'About': "A4図面自動解析システム v1.0"
     }
 )
@@ -238,7 +231,7 @@ def show_header():
     st.markdown("""
     <div class="main-header">
         <h1>📐 A4図面解析システム</h1>
-        <p>OpenAI GPT-4 Visionを使用したA4図面の自動データ抽出・エクセル出力システム</p>
+        <p>OpenAIの画像認識AIを使用したA4図面の自動データ抽出・エクセル出力システム</p>
     </div>
     """, unsafe_allow_html=True)
     
@@ -325,12 +318,12 @@ def show_sidebar():
         col1, col2 = st.columns(2)
         
         with col1:
-            if st.button("🔍 新規解析", use_container_width=True):
+            if st.button("🔍 新規解析", width='stretch'):
                 st.session_state.current_page = "図面解析"
                 st.rerun()
         
         with col2:
-            if st.button("📊 統計確認", use_container_width=True):
+            if st.button("📊 統計確認", width='stretch'):
                 show_quick_stats()
         
         # グローバルファイルアップロード
@@ -410,12 +403,7 @@ def show_footer():
     st.markdown("---")
     st.markdown("""
     <div class="footer">
-        <p><strong>A4図面解析システム</strong> v1.0 | © 2024 Your Company</p>
-        <p>
-            <a href="mailto:support@company.com">📧 サポート</a> | 
-            <a href="https://docs.company.com">📚 ドキュメント</a> | 
-            <a href="https://github.com/company/drawing-analysis">💻 GitHub</a>
-        </p>
+        <p><strong>A4図面解析システム</strong> v1.0</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -436,7 +424,7 @@ def load_system_stats():
                     'template_count': len(stats.get('top_templates', []))
                 })
     
-    except Exception as e:
+    except Exception:
         st.session_state.system_stats = {
             'total_analyses': 0,
             'today_analyses': 0,
@@ -481,10 +469,6 @@ def main():
         
         # 例外キャプチャ
         ErrorLogger.capture_exception()
-        
-        # エラー報告
-        if st.button("🐛 エラーを報告"):
-            st.info("エラー情報をシステム管理者に送信しました。")
     
     # ヒント表示
     show_tips()

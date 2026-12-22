@@ -17,6 +17,33 @@ class DrawingFormat(Enum):
     PDF = "pdf"
     JPEG = "jpeg"
     TIFF = "tiff"
+    
+    @classmethod
+    def from_path(cls, file_path: Any) -> 'DrawingFormat':
+        """ファイルパスの拡張子から形式を判定する
+        
+        Args:
+            file_path: 図面ファイルのパス
+            
+        Returns:
+            DrawingFormat: 対応するファイル形式
+            
+        Raises:
+            ValueError: 対応していない拡張子の場合
+        """
+        suffix = Path(str(file_path)).suffix.lower().lstrip('.')
+        suffix = _SUFFIX_ALIASES.get(suffix, suffix)
+        try:
+            return cls(suffix)
+        except ValueError:
+            raise ValueError(f"対応していないファイル形式です: .{suffix}") from None
+
+
+# 同じ形式を指す拡張子の別名
+_SUFFIX_ALIASES = {
+    "jpg": "jpeg",
+    "tif": "tiff",
+}
 
 class ProductType(Enum):
     """製品タイプ"""
@@ -244,7 +271,6 @@ class DrawingMetadata:
 def create_drawing_info_from_file(file_path: str) -> DrawingInfo:
     """ファイルパスから DrawingInfo を作成"""
     from PIL import Image
-    import os
     
     file_path = Path(file_path)
     
@@ -253,14 +279,14 @@ def create_drawing_info_from_file(file_path: str) -> DrawingInfo:
     
     # ファイル基本情報
     file_size = file_path.stat().st_size
-    file_format = DrawingFormat(file_path.suffix.lower().lstrip('.'))
+    file_format = DrawingFormat.from_path(file_path)
     
     # 画像寸法情報（PDFの場合は別途処理が必要）
     if file_format in [DrawingFormat.PNG, DrawingFormat.JPEG, DrawingFormat.TIFF]:
         with Image.open(file_path) as img:
             width, height = img.size
             dpi_info = img.info.get('dpi', (300, 300))
-            dpi = int(dpi_info[0]) if isinstance(dpi_info, tuple) else int(dpi_info)
+            dpi = round(float(dpi_info[0] if isinstance(dpi_info, tuple) else dpi_info))
     else:
         # PDFの場合のデフォルト値
         width, height, dpi = 2480, 3508, 300  # A4 300DPI

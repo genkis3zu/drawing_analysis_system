@@ -33,9 +33,8 @@ def mock_config():
     return {
         'openai': {
             'api_key': 'test-api-key',
-            'model': 'gpt-4-vision-preview',
-            'max_tokens': 2000,
-            'temperature': 0.1
+            'model': 'test-vision-model',
+            'max_tokens': 2000
         },
         'image_processing': {
             'target_dpi': 300,

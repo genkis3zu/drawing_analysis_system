@@ -1,0 +1,160 @@
+"""SystemConfigのユニットテスト"""
+
+import pytest
+
+from src.utils.config import (
+    API_KEY_ENV_VAR,
+    API_KEY_PLACEHOLDER,
+    CONFIG_PATH_ENV_VAR,
+    DEFAULT_MODEL,
+    RETIRED_MODELS,
+    SystemConfig,
+    expand_env_vars,
+)
+
+TEST_ENV_VAR = "DRAWING_ANALYSIS_TEST_VALUE"
+
+
+class TestExpandEnvVars:
+    """環境変数展開のテストクラス"""
+
+    def test_設定済みの環境変数を展開(self, monkeypatch):
+        """${VAR} と ${VAR:-default} が環境変数の値に展開されることをテスト"""
+        # Given
+        monkeypatch.setenv(TEST_ENV_VAR, "from-env")
+
+        # When/Then
+        assert expand_env_vars(f"${{{TEST_ENV_VAR}}}") == "from-env"
+        assert expand_env_vars(f"${{{TEST_ENV_VAR}:-fallback}}") == "from-env"
+
+    def test_未設定の環境変数はデフォルト値(self, monkeypatch):
+        """未設定の場合はデフォルト値（なければ空文字）になることをテスト"""
+        # Given
+        monkeypatch.delenv(TEST_ENV_VAR, raising=False)
+
+        # When/Then
+        assert expand_env_vars(f"${{{TEST_ENV_VAR}:-data/input/}}") == "data/input/"
+        assert expand_env_vars(f"${{{TEST_ENV_VAR}}}") == ""
+
+    def test_辞書とリストの中も展開(self, monkeypatch):
+        """入れ子の設定値も展開し、文字列以外はそのまま返すことをテスト"""
+        # Given
+        monkeypatch.setenv(TEST_ENV_VAR, "value")
+        config = {"a": {"b": f"${{{TEST_ENV_VAR}}}"}, "c": [f"x-${{{TEST_ENV_VAR}}}", 3], "d": True}
+
+        # When
+        expanded = expand_env_vars(config)
+
+        # Then
+        assert expanded == {"a": {"b": "value"}, "c": ["x-value", 3], "d": True}
+
+
+class TestSystemConfig:
+    """SystemConfigのテストクラス"""
+
+    @pytest.fixture(autouse=True)
+    def clear_env(self, monkeypatch):
+        """実行環境の環境変数の影響を受けないようにする"""
+        monkeypatch.delenv(API_KEY_ENV_VAR, raising=False)
+        monkeypatch.delenv(CONFIG_PATH_ENV_VAR, raising=False)
+
+    @pytest.fixture
+    def write_config(self, tmp_path):
+        """設定ファイルを作成して SystemConfig を返すファクトリ"""
+        def factory(content: str) -> SystemConfig:
+            config_path = tmp_path / "config.yaml"
+            config_path.write_text(content, encoding="utf-8")
+            return SystemConfig(str(config_path))
+        return factory
+
+    def test_設定ファイルがなければデフォルト設定で作成(self, tmp_path):
+        """設定ファイルがない場合はデフォルト設定で作成されることをテスト"""
+        # Given
+        config_path = tmp_path / "config.yaml"
+
+        # When
+        config = SystemConfig(str(config_path))
+
+        # Then
+        assert config_path.exists()
+        assert config.get_model() == DEFAULT_MODEL
+        assert config.is_api_key_configured() is False
+
+    def test_環境変数で設定ファイルのパスを指定(self, tmp_path, monkeypatch):
+        """パス未指定時は環境変数の設定ファイルを読むことをテスト"""
+        # Given
+        config_path = tmp_path / "custom.yaml"
+        config_path.write_text('openai:\n  model: "custom-model"\n', encoding="utf-8")
+        monkeypatch.setenv(CONFIG_PATH_ENV_VAR, str(config_path))
+
+        # When
+        config = SystemConfig()
+
+        # Then
+        assert config.get_model() == "custom-model"
+
+    def test_ユーザー設定とデフォルト設定をマージ(self, write_config):
+        """指定した値だけが上書きされ、他はデフォルト値になることをテスト"""
+        # Given
+        batch_size = 3
+        config = write_config(f"processing:\n  batch_size: {batch_size}\n")
+
+        # When
+        processing_config = config.get_processing_config()
+
+        # Then
+        assert processing_config["batch_size"] == batch_size
+        assert processing_config["max_workers"] == SystemConfig.DEFAULT_CONFIG["processing"]["max_workers"]
+
+    def test_設定変更がデフォルト設定を書き換えない(self, write_config):
+        """インスタンスの設定変更がクラスのデフォルト設定に影響しないことをテスト"""
+        # Given
+        original_fields = list(SystemConfig.DEFAULT_CONFIG["extraction"]["default_fields"])
+        config = write_config("ui:\n  theme: dark\n")
+
+        # When
+        config.get("extraction.default_fields").append("追加フィールド")
+        config.set("openai.model", "changed-model")
+
+        # Then
+        assert SystemConfig.DEFAULT_CONFIG["extraction"]["default_fields"] == original_fields
+        assert SystemConfig.DEFAULT_CONFIG["openai"]["model"] == DEFAULT_MODEL
+
+    def test_APIキー_設定ファイルから取得(self, write_config):
+        """設定ファイルのAPIキーを取得できることをテスト"""
+        config = write_config('openai:\n  api_key: "key-from-file"\n')
+
+        assert config.get_api_key() == "key-from-file"
+        assert config.is_api_key_configured() is True
+
+    def test_APIキー_環境変数を優先(self, write_config, monkeypatch):
+        """環境変数のAPIキーが設定ファイルより優先されることをテスト"""
+        # Given
+        config = write_config('openai:\n  api_key: "key-from-file"\n')
+        monkeypatch.setenv(API_KEY_ENV_VAR, "key-from-env")
+
+        # When/Then
+        assert config.get_api_key() == "key-from-env"
+
+    def test_APIキー_プレースホルダーは未設定扱い(self, write_config):
+        """サンプル設定のままの場合は未設定として扱うことをテスト"""
+        config = write_config(
+            f'openai:\n  api_key: "${{{API_KEY_ENV_VAR}:-{API_KEY_PLACEHOLDER}}}"\n'
+        )
+
+        assert config.get_api_key() is None
+        assert config.is_api_key_configured() is False
+
+    @pytest.mark.parametrize("retired_model", sorted(RETIRED_MODELS))
+    def test_提供終了モデルはデフォルトモデルに置き換え(self, write_config, retired_model):
+        """古い設定ファイルの提供終了モデルが使われないことをテスト"""
+        config = write_config(f'openai:\n  model: "{retired_model}"\n')
+
+        assert config.get_model() == DEFAULT_MODEL
+        assert config.get_openai_config()["model"] == DEFAULT_MODEL
+
+    def test_対応形式に一般的な拡張子を含む(self, write_config):
+        """デフォルトの対応形式に .jpg / .pdf / .tif が含まれることをテスト"""
+        config = write_config("ui:\n  theme: light\n")
+
+        assert {".jpg", ".pdf", ".tif"} <= set(config.get_supported_formats())
