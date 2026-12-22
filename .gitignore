@@ -232,3 +232,6 @@ data/excel_templates/
 !data/**/.gitkeep
 # Claude Code のローカル設定
 .claude/settings.local.json
+
+# Web UIからアップロードされた図面
+data/uploads/

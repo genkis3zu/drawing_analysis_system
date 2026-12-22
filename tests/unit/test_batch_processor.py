@@ -361,3 +361,35 @@ class TestBatchProcessor:
         assert summary["successful_files"] == 0
         assert summary["error_files"] == len(sample_images)
         assert summary["report_path"] is None
+    
+    def test_複数ページPDFは1ページを1図面として処理(self, batch_processor, temp_dir, mock_agent):
+        """複数ページのPDFがページごとに解析され、上限を超えるページは対象外になることをテスト"""
+        # Given: 3ページのPDFと、1ファイルあたり2ページまでの上限
+        from PIL import Image
+        
+        page_count = 3
+        max_pages = 2
+        batch_processor.supported_formats = [".pdf"]
+        batch_processor.max_pages_per_file = max_pages
+        pdf_path = temp_dir / "input" / "drawings.pdf"
+        pdf_path.parent.mkdir(exist_ok=True)
+        pages = [Image.new("RGB", (100, 100), "white") for _ in range(page_count)]
+        pages[0].save(pdf_path, save_all=True, append_images=pages[1:])
+        
+        def mock_analyze(image_path, page=1):
+            return AnalysisResult(
+                drawing_path=str(image_path), extracted_data={},
+                a4_info={"page": page, "page_count": page_count}
+            )
+        
+        mock_agent.analyze_drawing.side_effect = mock_analyze
+        
+        # When
+        summary = batch_processor.run(mock_agent)
+        
+        # Then
+        assert summary["total_files"] == max_pages
+        assert summary["skipped_pages"] == page_count - max_pages
+        assert [result.drawing_name for result in summary["results"]] == [
+            "drawings.pdf (p.1)", "drawings.pdf (p.2)"
+        ]

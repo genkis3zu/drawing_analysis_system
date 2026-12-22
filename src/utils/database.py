@@ -130,6 +130,86 @@ class DatabaseManager:
             self.logger.error(f"解析結果保存エラー: {e}")
             raise
     
+    def get_analysis_results(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """保存済みの解析結果を新しい順に取得
+        
+        Args:
+            limit: 取得する最大件数
+            
+        Returns:
+            List[Dict[str, Any]]: 解析結果のレコード（extracted_data / a4_info は辞書に復元済み）
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT result_id, drawing_path, template_id, product_type, extracted_data,
+                   confidence_score, processing_time, a4_info, created_at
+            FROM analysis_results
+            ORDER BY created_at DESC, result_id DESC
+            LIMIT ?
+            """, (limit,))
+            
+            return [
+                {
+                    'result_id': row[0],
+                    'drawing_path': row[1],
+                    'template_id': row[2],
+                    'product_type': row[3],
+                    'extracted_data': json.loads(row[4]) if row[4] else {},
+                    'confidence_score': row[5],
+                    'processing_time': row[6],
+                    'a4_info': json.loads(row[7]) if row[7] else {},
+                    # SQLiteのCURRENT_TIMESTAMPはUTCの "YYYY-MM-DD HH:MM:SS"
+                    'created_at': row[8]
+                }
+                for row in cursor.fetchall()
+            ]
+    
+    def update_analysis_result(
+        self,
+        result_id: int,
+        extracted_data: Dict[str, Any],
+        confidence_score: float
+    ) -> bool:
+        """保存済みの解析結果を更新（ユーザーによる修正の反映）
+        
+        Args:
+            result_id: 解析結果ID
+            extracted_data: 修正後の抽出データ（フィールド名 -> 辞書）
+            confidence_score: 修正後の総合信頼度
+            
+        Returns:
+            bool: 該当する解析結果があり更新できた場合 True
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            UPDATE analysis_results
+            SET extracted_data = ?, confidence_score = ?
+            WHERE result_id = ?
+            """, (json.dumps(extracted_data), confidence_score, result_id))
+            return cursor.rowcount > 0
+    
+    def delete_analysis_results(self, result_ids: List[int]) -> int:
+        """解析結果を削除
+        
+        Args:
+            result_ids: 削除する解析結果ID
+            
+        Returns:
+            int: 削除した件数
+        """
+        if not result_ids:
+            return 0
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            placeholders = ",".join("?" for _ in result_ids)
+            cursor.execute(
+                f"DELETE FROM analysis_results WHERE result_id IN ({placeholders})",
+                list(result_ids)
+            )
+            return cursor.rowcount
+    
     def save_learning_data(self, learning_data: Dict[str, Any]) -> Optional[int]:
         """学習データを保存"""
         

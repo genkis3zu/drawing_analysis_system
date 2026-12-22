@@ -1,17 +1,29 @@
 # src/utils/excel_manager.py
 
-import pandas as pd
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
 from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.datavalidation import DataValidation
 from pathlib import Path
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Dict, List, Any, Optional
 import logging
 from datetime import datetime
-import io
 
 from ..models.analysis_result import AnalysisResult
+from .ledger import (
+    COLUMN_CONFIDENCE, COLUMN_DRAWING, COLUMN_MISSING, COLUMN_REVIEW,
+    build_ledger_rows, collect_field_names, find_review_fields, ledger_columns
+)
+
+# 一覧シートの名前と書式
+LEDGER_SHEET_NAME = "一覧"
+HEADER_FILL_COLOR = "366092"
+REVIEW_FILL_COLOR = "FFEB9C"
+LEDGER_DRAWING_COLUMN_WIDTH = 32
+LEDGER_FIELD_COLUMN_WIDTH = 20
+LEDGER_REVIEW_COLUMN_WIDTH = 36
+
+# 信頼度がこれ未満のフィールドを「要確認」として色付けするデフォルト閾値
+DEFAULT_CONFIDENCE_THRESHOLD = 0.7
 
 class ExcelManager:
     """エクセルファイル管理クラス"""
@@ -278,13 +290,20 @@ class ExcelManager:
     def export_batch_results(
         self,
         analysis_results: List[AnalysisResult],
-        output_path: Path
+        output_path: Path,
+        field_names: Optional[List[str]] = None,
+        confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD
     ) -> Path:
         """複数の解析結果をバッチでExcelに出力する
+        
+        先頭に「一覧」シート（1図面 = 1行、1フィールド = 1列）、続いてサマリーと
+        図面ごとの詳細シートを作成する。
         
         Args:
             analysis_results: 解析結果のリスト
             output_path: 出力ファイルパス
+            field_names: 一覧シートの先頭に並べるフィールド名（省略時は出現順）
+            confidence_threshold: これ未満の信頼度のセルを要確認として色付けする閾値
             
         Returns:
             Path: 作成されたExcelファイルのパス
@@ -292,7 +311,10 @@ class ExcelManager:
         wb = openpyxl.Workbook()
         
         # サマリーシート
-        self._create_batch_summary_sheet(wb, analysis_results)
+        self._create_batch_summary_sheet(wb, analysis_results, confidence_threshold)
+        
+        # 一覧シート（先頭に配置）
+        self._create_ledger_sheet(wb, analysis_results, field_names, confidence_threshold)
         
         # 詳細シート（結果ごと）
         for i, result in enumerate(analysis_results, 1):
@@ -385,7 +407,57 @@ class ExcelManager:
             for col in range(start_col, end_col + 1):
                 ws.cell(row=row, column=col).border = thin_border
     
-    def _create_batch_summary_sheet(self, workbook: openpyxl.Workbook, analysis_results: List[AnalysisResult]):
+    def _create_ledger_sheet(
+        self,
+        workbook: openpyxl.Workbook,
+        analysis_results: List[AnalysisResult],
+        field_names: Optional[List[str]],
+        confidence_threshold: float
+    ) -> None:
+        """一覧シート（1図面 = 1行、1フィールド = 1列）を先頭に作成"""
+        columns_fields = collect_field_names(analysis_results, field_names)
+        rows = build_ledger_rows(analysis_results, columns_fields, confidence_threshold)
+        columns = ledger_columns(columns_fields)
+        
+        ws = workbook.create_sheet(title=LEDGER_SHEET_NAME, index=0)
+        workbook.active = 0
+        
+        for col, header in enumerate(columns, 1):
+            cell = ws.cell(row=1, column=col, value=header)
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill(start_color=HEADER_FILL_COLOR, end_color=HEADER_FILL_COLOR, fill_type="solid")
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        
+        review_fill = PatternFill(start_color=REVIEW_FILL_COLOR, end_color=REVIEW_FILL_COLOR, fill_type="solid")
+        for row_index, (result, row) in enumerate(zip(analysis_results, rows), 2):
+            review_fields = set(find_review_fields(result, columns_fields, confidence_threshold))
+            for col, column_name in enumerate(columns, 1):
+                cell = ws.cell(row=row_index, column=col, value=row[column_name])
+                if column_name == COLUMN_CONFIDENCE:
+                    cell.number_format = "0%"
+                elif column_name in review_fields:
+                    cell.fill = review_fill
+        
+        # 列幅・見出し固定・フィルター
+        for col, column_name in enumerate(columns, 1):
+            if column_name == COLUMN_DRAWING:
+                width = LEDGER_DRAWING_COLUMN_WIDTH
+            elif column_name in (COLUMN_REVIEW, COLUMN_MISSING):
+                width = LEDGER_REVIEW_COLUMN_WIDTH
+            else:
+                width = LEDGER_FIELD_COLUMN_WIDTH
+            ws.column_dimensions[get_column_letter(col)].width = width
+        ws.freeze_panes = "B2"
+        ws.auto_filter.ref = ws.dimensions
+        
+        self._add_borders(ws, 1, 1, len(rows) + 1, len(columns))
+    
+    def _create_batch_summary_sheet(
+        self,
+        workbook: openpyxl.Workbook,
+        analysis_results: List[AnalysisResult],
+        confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD
+    ):
         """バッチサマリーシートを作成"""
         ws = workbook.active
         ws.title = "サマリー"
@@ -401,7 +473,7 @@ class ExcelManager:
         # データ行
         for row, result in enumerate(analysis_results, 2):
             ws.cell(row=row, column=1, value=row - 1)
-            ws.cell(row=row, column=2, value=Path(result.drawing_path).name)
+            ws.cell(row=row, column=2, value=result.drawing_name)
             ws.cell(row=row, column=3, value=result.created_at.strftime("%Y-%m-%d %H:%M"))
             
             confidence_cell = ws.cell(row=row, column=4, value=result.confidence_score)
@@ -410,7 +482,7 @@ class ExcelManager:
             ws.cell(row=row, column=5, value=len(result.extracted_data))
             ws.cell(row=row, column=6, value=result.quality_metrics.high_confidence_fields)
             
-            status = "成功" if result.confidence_score >= 0.7 else "要確認"
+            status = "成功" if result.confidence_score >= confidence_threshold else "要確認"
             status_cell = ws.cell(row=row, column=7, value=status)
             if status == "成功":
                 status_cell.fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
@@ -429,7 +501,7 @@ class ExcelManager:
         """シートに解析結果を追加"""
         # 基本情報
         ws.cell(row=1, column=1, value="図面名").font = Font(bold=True)
-        ws.cell(row=1, column=2, value=Path(result.drawing_path).name)
+        ws.cell(row=1, column=2, value=result.drawing_name)
         
         ws.cell(row=2, column=1, value="解析日時").font = Font(bold=True)
         ws.cell(row=2, column=2, value=result.created_at.strftime("%Y-%m-%d %H:%M:%S"))
@@ -441,7 +513,7 @@ class ExcelManager:
         # 抽出データ
         ws.cell(row=5, column=1, value="抽出データ").font = Font(bold=True, size=12)
         
-        headers = ["フィールド名", "抽出値", "信頼度"]
+        headers = ["フィールド名", "抽出値", "信頼度", "図面上の表記"]
         for col, header in enumerate(headers, 1):
             cell = ws.cell(row=6, column=col, value=header)
             cell.font = Font(bold=True)
@@ -453,12 +525,14 @@ class ExcelManager:
             ws.cell(row=row, column=2, value=str(extraction_result.value))
             confidence_cell = ws.cell(row=row, column=3, value=extraction_result.confidence)
             confidence_cell.number_format = "0%"
+            ws.cell(row=row, column=4, value=extraction_result.raw_value or "")
             row += 1
         
         # 列幅調整
         ws.column_dimensions['A'].width = 20
         ws.column_dimensions['B'].width = 30
         ws.column_dimensions['C'].width = 15
+        ws.column_dimensions['D'].width = 40
     
     def _create_results_sheet_v2(self, workbook: openpyxl.Workbook, analysis_result: AnalysisResult, apply_coloring: bool = False):
         """解析結果シートを作成（テストバージョン）"""

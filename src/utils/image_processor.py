@@ -12,15 +12,18 @@ import tempfile
 import os
 import contextlib
 
-# PDFサポートの確認と型インポート
+# PDFサポートの確認
 try:
     import pdf2image
-    from pdf2image.exceptions import PDFPageCountError
     PDF_SUPPORT = True
 except ImportError:
+    pdf2image = None
     PDF_SUPPORT = False
-    PDFPageCountError = Exception  # Type alias for error handling
     logging.warning("pdf2image is not installed. PDF support will be disabled.")
+
+# 複数ページを持ちうる形式
+PDF_SUFFIX = '.pdf'
+TIFF_SUFFIXES = {'.tif', '.tiff'}
 
 # OpenCV型のエイリアス
 NDImageType = NDArray[np.uint8]
@@ -128,12 +131,44 @@ class A4ImageProcessor:
     def __init__(self):
         self.logger = logging.getLogger(__name__)
     
-    def analyze_a4_drawing(self, file_path: str) -> A4DrawingInfo:
-        """A4図面を解析"""
+    def get_page_count(self, file_path: str) -> int:
+        """図面ファイルのページ数を取得する
+
+        Args:
+            file_path: 図面ファイルのパス
+
+        Returns:
+            int: ページ数（PDF・TIFF以外は常に1）
+
+        Raises:
+            ValueError: ファイルを読み込めない場合
+        """
+        suffix = Path(str(file_path)).suffix.lower()
+        try:
+            if suffix == PDF_SUFFIX:
+                if not PDF_SUPPORT:
+                    raise ValueError("PDF support is not available. Please install pdf2image package.")
+                return int(pdf2image.pdfinfo_from_path(str(file_path))["Pages"])
+            if suffix in TIFF_SUFFIXES:
+                with Image.open(file_path) as img:
+                    return int(getattr(img, "n_frames", 1))
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(f"ページ数を取得できませんでした: {file_path} ({e})") from e
+        return 1
+
+    def analyze_a4_drawing(self, file_path: str, page: int = 1) -> A4DrawingInfo:
+        """A4図面を解析
+
+        Args:
+            file_path: 図面ファイルのパス
+            page: 解析するページ番号（1始まり。PDF・TIFFのみ有効）
+        """
         
         try:
             # 画像読み込み
-            image = self._load_image(file_path)
+            image = self._load_image(file_path, page)
             if image is None:
                 raise ValueError("画像の読み込みに失敗しました")
             
@@ -228,7 +263,8 @@ class A4ImageProcessor:
     def prepare_image_for_upload(
         self,
         file_path: str,
-        max_edge_px: Optional[int] = None
+        max_edge_px: Optional[int] = None,
+        page: int = 1
     ) -> Tuple[bytes, str]:
         """AIへ送信するための画像データを作成する
 
@@ -236,8 +272,9 @@ class A4ImageProcessor:
         PNG（サイズが大きい場合はJPEG）にエンコードする。
 
         Args:
-            file_path: 図面ファイルのパス（PDFは1ページ目を使用）
+            file_path: 図面ファイルのパス
             max_edge_px: 長辺の上限ピクセル数。None の場合はデフォルト値
+            page: 使用するページ番号（1始まり。PDF・TIFFのみ有効）
 
         Returns:
             Tuple[bytes, str]: エンコード済み画像データとMIMEタイプ
@@ -247,7 +284,7 @@ class A4ImageProcessor:
         """
         max_edge = max_edge_px or self.DEFAULT_MAX_UPLOAD_EDGE_PX
 
-        image = self._load_image(file_path)
+        image = self._load_image(file_path, page)
         if image is None:
             raise ValueError(f"画像の読み込みに失敗しました: {file_path}")
 
@@ -273,46 +310,46 @@ class A4ImageProcessor:
             raise ValueError(f"画像のエンコードに失敗しました: {file_path}")
         return encoded.tobytes(), 'image/jpeg'
 
-    def _load_image(self, file_path: str) -> Optional[CVImage]:
-        """画像を読み込み"""
+    def _load_image(self, file_path: str, page: int = 1) -> Optional[CVImage]:
+        """画像を読み込み
+
+        Args:
+            file_path: 図面ファイルのパス
+            page: 読み込むページ番号（1始まり。PDF・TIFFのみ有効）
+
+        Returns:
+            Optional[CVImage]: BGR形式の画像。読み込めない場合は None
+        """
         
         try:
             file_path_obj = Path(str(file_path))
+            suffix = file_path_obj.suffix.lower()
             
-            if file_path_obj.suffix.lower() == '.pdf':
+            if suffix == PDF_SUFFIX:
                 if not PDF_SUPPORT:
                     raise ValueError("PDF support is not available. Please install pdf2image package.")
                 
-                # PDFの一時変換用ディレクトリを作成
-                with tempfile.TemporaryDirectory() as temp_dir:
-                    try:
-                        # PDFの場合は最初のページを画像として読み込み
-                        import pdf2image  # Import here to ensure it's available
-                        pages = pdf2image.convert_from_path(
-                            str(file_path_obj),
-                            dpi=self.STANDARD_DPI,
-                            output_folder=temp_dir,
-                            first_page=1,
-                            last_page=1
-                        )
-                        if not pages:
-                            raise ValueError("PDFの変換に失敗しました")
-                        
-                        # PIL ImageをOpenCV形式に変換
-                        image = cv2.cvtColor(np.array(pages[0]), cv2.COLOR_RGB2BGR)
-                        if not is_valid_image(image):
-                            raise ValueError("PDF画像の変換に失敗しました")
-                        return cast(ImageType, image)
-                        
-                    except PDFPageCountError:
-                        raise ValueError("PDFページの読み込みに失敗しました")
-                    except Exception as e:
-                        raise ValueError(f"PDF処理エラー: {str(e)}")
+                # 指定ページを画像に変換
+                pages = pdf2image.convert_from_path(
+                    str(file_path_obj),
+                    dpi=self.STANDARD_DPI,
+                    first_page=page,
+                    last_page=page
+                )
+                if not pages:
+                    raise ValueError(f"PDFの{page}ページ目を変換できませんでした")
+                image = cv2.cvtColor(np.array(pages[0].convert("RGB")), cv2.COLOR_RGB2BGR)
+            elif suffix in TIFF_SUFFIXES:
+                # 複数ページのTIFFに対応するためPILで読み込む
+                with Image.open(file_path_obj) as img:
+                    img.seek(page - 1)
+                    image = cv2.cvtColor(np.array(img.convert("RGB")), cv2.COLOR_RGB2BGR)
             else:
                 # 画像ファイルを直接読み込み
                 image = cv2.imread(str(file_path_obj))
-                if is_valid_image(image):
-                    return cast(ImageType, image)
+            
+            if is_valid_image(image):
+                return cast(ImageType, image)
             
             raise ValueError("画像の読み込みに失敗しました")
         

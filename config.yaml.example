@@ -1,104 +1,64 @@
 # A4図面解析システム設定ファイル（サンプル）
-# このファイルをconfig.yamlにコピーして使用してください
+# このファイルを config.yaml にコピーして使用してください。
+# ${環境変数名:-デフォルト値} の形式で環境変数を参照できます。
+# 抽出フィールドやモデルは Web UI の「設定」ページからも変更できます。
 
 # OpenAI API設定
 # APIキーは環境変数 OPENAI_API_KEY が設定されていればそちらを優先します
 openai:
-  api_key: "${OPENAI_API_KEY:-your-openai-api-key-here}"  # 環境変数または直接設定
-  model: "gpt-5.5"          # 画像入力に対応したモデルID
-  max_tokens: 8000          # 出力トークン上限（推論トークンを含む。小さすぎると結果が途切れます）
-  image_detail: "high"      # 画像の解像度指定: low / high / auto / original
-  timeout_seconds: 300      # APIリクエストのタイムアウト
-  # temperature: 0.1        # 通常は指定不要（推論モデルはデフォルト値以外を受け付けません）
-
-# データベース設定
-database:
-  path: "${DATABASE_PATH:-database/drawing_analysis.db}"
-  backup_path: "${DATABASE_BACKUP_PATH:-database/backups/}"
-  auto_backup: true
-  backup_interval_hours: 24
-
-# ファイル設定
-files:
-  input_directory: "${INPUT_DIR:-data/input/}"
-  output_directory: "${OUTPUT_DIR:-data/output/}"
-  temp_directory: "${TEMP_DIR:-data/temp/}"
-  samples_directory: "${SAMPLES_DIR:-data/samples/}"
-  supported_formats: [".jpg", ".jpeg", ".png", ".pdf", ".tif", ".tiff"]
-
-# A4画像処理設定
-image_processing:
-  target_dpi: 300
-  min_dpi: 150
-  max_dpi: 600
-  auto_enhance: true
-  noise_reduction: true
-  contrast_adjustment: true
-  max_upload_edge_px: 4096  # AIへ送信する画像の長辺の上限（ピクセル）
-  
-# 処理設定
-processing:
-  batch_size: 10
-  max_workers: 4
-  timeout_seconds: 300
-  retry_attempts: 3
+  api_key: "${OPENAI_API_KEY:-your-openai-api-key-here}"
+  model: "gpt-5.5"            # 画像入力に対応したモデルID
+  max_tokens: 8000            # 出力トークン上限（推論トークンを含む。小さすぎると結果が途切れます）
+  image_detail: "high"        # 画像の解像度指定: low / high / auto / original
+  timeout_seconds: 300        # APIリクエストのタイムアウト
+  structured_output: true     # JSONスキーマに準拠した応答（Structured Outputs）を使う
+  # reasoning_effort: "low"   # 推論の深さ（low / medium / high）。未指定ならモデルのデフォルト
+  # temperature: 0.1          # 通常は指定不要（推論モデルはデフォルト値以外を受け付けません）
 
 # 抽出設定
 extraction:
-  confidence_threshold: 0.7
-  auto_correction: true
+  confidence_threshold: 0.7   # これ未満の信頼度のフィールドを「要確認」として表示・色付け
+  # 図面から読み取る項目。この順が一覧表とExcelの列順になります
   default_fields:
+    - "図面番号"
     - "部品番号"
     - "製品名"
     - "材質"
     - "寸法"
-    - "重量"
     - "表面処理"
     - "精度"
-    - "図面番号"
+    - "重量"
+  # フィールドごとのヒント（書かれている場所や書式の例）。省略可
+  field_hints:
+    "図面番号": "表題欄の図番"
+    "製品名": "表題欄の品名・名称"
+    "寸法": "外形の主要寸法（例: 100×50×25、φ20×30）"
+    "精度": "一般公差・公差等級の指示（例: JIS B 0405-m、±0.1）"
 
-# エクセル設定
-excel:
-  template_directory: "${EXCEL_TEMPLATE_DIR:-data/excel_templates/}"
-  output_directory: "${EXCEL_OUTPUT_DIR:-data/excel_output/}"
-  default_template: "default_template.xlsx"
+# ファイル設定
+files:
+  input_directory: "${INPUT_DIR:-data/input/}"       # フォルダ一括処理の入力
+  output_directory: "${OUTPUT_DIR:-data/output/}"    # フォルダ一括処理のExcelレポート出力先
+  upload_directory: "${UPLOAD_DIR:-data/uploads/}"   # Web UIからアップロードされた図面の保存先
+  temp_directory: "${TEMP_DIR:-data/temp/}"
+  supported_formats: [".jpg", ".jpeg", ".png", ".pdf", ".tif", ".tiff"]
+  max_pages_per_file: 50      # 複数ページのPDF・TIFFで解析する最大ページ数（1ページ = APIリクエスト1回）
 
-# 学習設定
-learning:
-  auto_learning: true
-  confidence_threshold: 0.8
-  similarity_threshold: 0.85
-  min_training_samples: 5
-  template_creation_threshold: 0.9
+# 画像処理設定
+image_processing:
+  max_upload_edge_px: 4096    # AIへ送信する画像の長辺の上限（ピクセル）
 
-# UI設定
-ui:
-  page_title: "A4図面解析システム"
-  theme: "light"
-  sidebar_state: "expanded"
-  show_tips: true
+# 処理設定
+processing:
+  max_workers: 4              # 並列解析数（APIのレート制限に合わせて調整）
+  retry_attempts: 3           # 解析に失敗した図面を再試行する回数
+
+# データベース設定（解析履歴）
+database:
+  path: "${DATABASE_PATH:-database/drawing_analysis.db}"
+  backup_path: "${DATABASE_BACKUP_PATH:-database/backups/}"
 
 # ログ設定
 logging:
   level: "${LOG_LEVEL:-INFO}"
   file: "${LOG_FILE:-logs/drawing_analysis.log}"
-  max_size_mb: 100
-  backup_count: 5
-  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-
-# 通知設定（オプション）
-notifications:
-  email:
-    enabled: false
-    smtp_server: "${SMTP_SERVER:-smtp.gmail.com}"
-    smtp_port: 587
-    username: "${SMTP_USERNAME:-}"
-    password: "${SMTP_PASSWORD:-}"
-    recipients: []
-
-# システム監視設定
-monitoring:
-  enable_metrics: true
-  health_check_interval: 300
-  disk_space_threshold: 85
-  memory_threshold: 80

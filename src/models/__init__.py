@@ -7,14 +7,11 @@
 """
 
 from .drawing import DrawingInfo, DrawingAnalysisRequest
-from .template import DrawingTemplate, TemplateField
 from .analysis_result import AnalysisResult, ExtractionResult
 
 __all__ = [
     "DrawingInfo",
     "DrawingAnalysisRequest", 
-    "DrawingTemplate",
-    "TemplateField",
     "AnalysisResult", 
     "ExtractionResult"
 ]

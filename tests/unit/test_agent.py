@@ -16,8 +16,10 @@ except ImportError:
     import httpx as http_client  # それ以前のSDK
 
 from src.core.agent import (
+    JSON_OBJECT_FORMAT,
     DrawingAnalysisAgent,
     DrawingAnalysisError,
+    build_response_schema,
     create_agent_from_config,
     normalize_confidence,
     normalize_extraction_method,
@@ -83,17 +85,13 @@ class TestDrawingAnalysisAgent:
         return {
             "orientation": "portrait",
             "drawing_type": "機械部品",
-            "extracted_data": {
-                "部品番号": {
-                    "value": "A-123", "confidence": 0.95,
-                    "extraction_method": "ocr", "field_type": "text"
-                },
-                "材質": {
-                    "value": "SUS304", "confidence": 0.88,
-                    "extraction_method": "ai_vision", "field_type": "text"
-                }
-            },
-            "quality_assessment": {"image_quality": 0.9}
+            "fields": [
+                {"name": "部品番号", "value": "A-123", "source_text": "部品番号 A-123",
+                 "confidence": 0.95, "field_type": "text"},
+                {"name": "材質", "value": "SUS304", "source_text": "材質 SUS304",
+                 "confidence": 0.88, "field_type": "text"}
+            ],
+            "notes": None
         }
 
     @pytest.fixture
@@ -129,8 +127,9 @@ class TestDrawingAnalysisAgent:
         result = agent.analyze_drawing(drawing_path)
 
         # Then
+        assert list(result.extracted_data) == ["部品番号", "材質"]
         assert result.extracted_data["部品番号"].value == "A-123"
-        assert result.extracted_data["部品番号"].extraction_method == ExtractionMethod.OCR
+        assert result.extracted_data["部品番号"].raw_value == "部品番号 A-123"
         assert result.extracted_data["材質"].confidence == pytest.approx(0.88)
         assert result.a4_info["is_valid_a4"] is True
         assert result.processing_metrics.api_calls == 1
@@ -152,10 +151,13 @@ class TestDrawingAnalysisAgent:
         request = completions.calls[0]
         assert request["model"] == TEST_MODEL
         assert request["max_completion_tokens"] == TEST_MAX_OUTPUT_TOKENS
-        assert request["response_format"] == {"type": "json_object"}
-        # 廃止されたパラメータと、未設定の温度は送信しない
+        assert request["response_format"]["type"] == "json_schema"
+        assert request["response_format"]["json_schema"]["strict"] is True
+        assert request["response_format"]["json_schema"]["schema"] == build_response_schema()
+        # 廃止されたパラメータと、未設定の任意パラメータは送信しない
         assert "max_tokens" not in request
         assert "temperature" not in request
+        assert "reasoning_effort" not in request
         image_part = request["messages"][0]["content"][1]
         assert image_part["image_url"]["detail"] == image_detail
 
@@ -189,7 +191,111 @@ class TestDrawingAnalysisAgent:
 
         # Then
         prompt = completions.calls[0]["messages"][0]["content"][0]["text"]
-        assert ", ".join(default_fields) in prompt
+        for field_name in default_fields:
+            assert f"- {field_name}" in prompt
+    
+    def test_図面解析_フィールドのヒントをプロンプトに含める(self, make_agent, drawing_path, analysis_payload):
+        """フィールドごとのヒントがAIに伝わることをテスト"""
+        # Given
+        hint = "表題欄の右下に記載"
+        agent, completions = make_agent(
+            [make_response(json.dumps(analysis_payload))],
+            default_fields=["部品番号"], field_hints={"部品番号": hint}
+        )
+        
+        # When
+        agent.analyze_drawing(drawing_path)
+        
+        # Then
+        prompt = completions.calls[0]["messages"][0]["content"][0]["text"]
+        assert f"- 部品番号: {hint}" in prompt
+    
+    def test_図面解析_応答にない指定フィールドも結果に含める(self, make_agent, drawing_path, analysis_payload):
+        """AIが返さなかった指定フィールドは空値・信頼度0で結果に含めることをテスト"""
+        # Given
+        missing_field = "表面処理"
+        agent, _ = make_agent(
+            [make_response(json.dumps(analysis_payload))], default_fields=["部品番号", missing_field]
+        )
+        
+        # When
+        result = agent.analyze_drawing(drawing_path)
+        
+        # Then
+        assert result.extracted_data[missing_field].value == ""
+        assert result.extracted_data[missing_field].confidence == 0.0
+    
+    def test_図面解析_推論の深さが設定されていれば送信(self, make_agent, drawing_path, analysis_payload):
+        """推論の深さを設定した場合は送信されることをテスト"""
+        # Given
+        reasoning_effort = "low"
+        agent, completions = make_agent(
+            [make_response(json.dumps(analysis_payload))], reasoning_effort=reasoning_effort
+        )
+        
+        # When
+        agent.analyze_drawing(drawing_path)
+        
+        # Then
+        assert completions.calls[0]["reasoning_effort"] == reasoning_effort
+    
+    def test_図面解析_StructuredOutputs無効時はJSONモード(self, make_agent, drawing_path, analysis_payload):
+        """Structured Outputs を無効にした場合はJSONモードで送信することをテスト"""
+        # Given
+        agent, completions = make_agent(
+            [make_response(json.dumps(analysis_payload))], structured_output=False
+        )
+        
+        # When
+        agent.analyze_drawing(drawing_path)
+        
+        # Then
+        assert completions.calls[0]["response_format"] == JSON_OBJECT_FORMAT
+    
+    def test_図面解析_StructuredOutputs非対応モデルはJSONモードで再実行(
+        self, make_agent, drawing_path, analysis_payload
+    ):
+        """応答形式が拒否された場合、JSONモードに下げて再実行することをテスト"""
+        # Given: 1回目は応答形式が原因の400エラー、2回目は成功
+        agent, completions = make_agent(
+            [make_bad_request_error("response_format"), make_response(json.dumps(analysis_payload))]
+        )
+        
+        # When
+        result = agent.analyze_drawing(drawing_path)
+        
+        # Then
+        assert len(completions.calls) == 2
+        assert completions.calls[1]["response_format"] == JSON_OBJECT_FORMAT
+        assert "部品番号" in result.extracted_data
+    
+    def test_図面解析_複数ページPDFの指定ページを解析(self, make_agent, tmp_path, analysis_payload):
+        """複数ページのPDFで、指定したページの画像が送信されることをテスト"""
+        # Given: 1ページ目が白、2ページ目が黒のPDF
+        pdf_path = tmp_path / "drawings.pdf"
+        pages = [Image.new("RGB", A4_SIZE_PX, color) for color in ("white", "black")]
+        pages[0].save(pdf_path, save_all=True, append_images=pages[1:], resolution=TEST_DPI)
+        agent, completions = make_agent([make_response(json.dumps(analysis_payload))])
+        
+        # When
+        result = agent.analyze_drawing(str(pdf_path), page=2)
+        
+        # Then
+        url = completions.calls[0]["messages"][0]["content"][1]["image_url"]["url"]
+        sent_image = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
+        assert sent_image.convert("L").getpixel((0, 0)) == 0
+        assert result.page == 2
+        assert result.drawing_name == "drawings.pdf (p.2)"
+    
+    def test_図面解析_範囲外のページはエラー(self, make_agent, drawing_path, analysis_payload):
+        """存在しないページを指定した場合は解析エラーになり、APIを呼ばないことをテスト"""
+        # Given
+        agent, completions = make_agent([make_response(json.dumps(analysis_payload))])
+        
+        # When/Then
+        with pytest.raises(DrawingAnalysisError, match="ページ番号"):
+            agent.analyze_drawing(drawing_path, page=2)
+        assert completions.calls == []
 
     def test_図面解析_温度が設定されていれば送信(self, make_agent, drawing_path, analysis_payload):
         """温度を明示的に設定した場合は送信されることをテスト"""
@@ -222,7 +328,7 @@ class TestDrawingAnalysisAgent:
         assert "部品番号" in result.extracted_data
 
     def test_図面解析_表記ゆれと欠損値を正規化(self, make_agent, drawing_path):
-        """AIの応答の表記ゆれ・欠損があっても結果に変換できることをテスト"""
+        """旧形式（extracted_data の辞書）や表記ゆれ・欠損があっても結果に変換できることをテスト"""
         # Given
         payload = {
             "extracted_data": {
@@ -412,3 +518,33 @@ class TestCreateAgentFromConfig:
         # When/Then
         with pytest.raises(ValueError, match="APIキー"):
             create_agent_from_config(config)
+
+
+class TestResponseSchema:
+    """Structured Outputs 用スキーマのテストクラス"""
+    
+    @staticmethod
+    def _collect_objects(schema):
+        """スキーマ内のすべてのオブジェクト定義を再帰的に集める"""
+        objects = []
+        if isinstance(schema, dict):
+            if schema.get("type") == "object":
+                objects.append(schema)
+            for value in schema.values():
+                objects.extend(TestResponseSchema._collect_objects(value))
+        return objects
+    
+    def test_strictモードの制約を満たす(self):
+        """全オブジェクトが「全プロパティ必須・追加プロパティ禁止」であることをテスト"""
+        objects = self._collect_objects(build_response_schema())
+        
+        assert objects
+        for definition in objects:
+            assert definition["additionalProperties"] is False
+            assert set(definition["required"]) == set(definition["properties"])
+    
+    def test_フィールドタイプは定義済みの値のみ(self):
+        """field_type の候補が FieldType と一致することをテスト"""
+        field_schema = build_response_schema()["properties"]["fields"]["items"]
+        
+        assert set(field_schema["properties"]["field_type"]["enum"]) == {t.value for t in FieldType}
