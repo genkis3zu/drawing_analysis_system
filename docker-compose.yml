@@ -1,0 +1,16 @@
+# 起動: OPENAI_API_KEY=sk-... docker compose up -d
+# 画面: http://localhost:8501
+services:
+  app:
+    build: .
+    ports:
+      - "8501:8501"
+    environment:
+      # ホスト側の環境変数を渡す（未設定の場合は「設定」ページからAPIキーを保存できます）
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    volumes:
+      - ./config:/app/config        # 設定ファイル（config.yaml）
+      - ./data:/app/data            # 図面（uploads / input）と出力（output）
+      - ./database:/app/database    # 解析履歴
+      - ./logs:/app/logs            # ログ
+    restart: unless-stopped

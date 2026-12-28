@@ -235,3 +235,6 @@ data/excel_templates/
 
 # Web UIからアップロードされた図面
 data/uploads/
+
+# Docker用の設定ファイル置き場
+/config/

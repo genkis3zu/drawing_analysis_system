@@ -11,7 +11,8 @@ pandas>=2.0.0
 numpy>=1.24.0
 
 # 画像処理
-opencv-python>=4.8.0
+# GUI機能は使わないため、libGLに依存しないheadless版を使用
+opencv-python-headless>=4.8.0
 Pillow>=9.5.0
 # PDF入力にはPopplerが別途必要（pdftoppm コマンド）
 pdf2image>=1.16.0
@@ -22,12 +23,7 @@ openpyxl>=3.1.0
 # 設定
 PyYAML>=6.0
 
-# 可視化
-plotly>=5.15.0
-
 # 開発・テスト用
 pytest>=7.4.0
 pytest-cov>=4.1.0
 pytest-mock>=3.11.0
-black>=23.0.0
-flake8>=6.0.0
