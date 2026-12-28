@@ -231,6 +231,15 @@ except DrawingAnalysisError as e:
     logger.warning(f"図面解析に失敗しました: {e}")
 ```
 
+### 実装上の注意
+- `main.py` は起動時に作業ディレクトリをプロジェクトルートへ移す。設定ファイル内の相対パスはプロジェクトルート基準、コマンドライン引数の相対パスは実行したディレクトリ基準
+- データベース接続は `with database.get_connection() as connection:` で使う（コミットして必ず閉じる。例外時はロールバック）
+- Excelに抽出値を書くときは `mark_as_text()` を通す（`=` で始まる値が数式にならないようにする）
+- AIが返す値は `normalize_value()` で文字列にそろえる
+- Streamlitの画面で、条件によって出たり消えたりする要素をタブやエクスパンダーより前に置かない。置く場合は `st.container()` で領域を常に確保する（要素の位置がずれると、次の操作で選択中のタブが先頭に戻る）
+- ボタンの中に別のボタンやアップローダーを入れ子にしない（内側の操作で再描画されると外側のボタンが押されていない状態に戻り、内側が消える）
+- 設定を画面の外から書き換えたとき（インポート・リセット）は `reload_with_message()` で入力欄の状態を捨てて再描画する
+
 ### 設定管理・コード品質
 - 設定項目・画面の入力欄は、実際に動作に反映されるものだけを置く（効果のない項目を残さない）
 - 使われなくなったコードは、テストごと削除する
@@ -267,8 +276,9 @@ tests/
 │   ├── test_config.py           # 設定管理
 │   ├── test_image_processor.py  # A4判定・送信用画像
 │   ├── test_batch_processor.py  # バッチ処理
-│   ├── test_ledger.py           # 一覧表・確認済みと正解率・解析履歴・修正例
-│   └── test_excel_manager.py    # Excel出力
+│   ├── test_ledger.py           # 一覧表・確認済みと正解率・解析履歴・修正例・バックアップ
+│   ├── test_excel_manager.py    # Excel出力
+│   └── test_main.py             # CLIの実行ディレクトリ・アップロードの保存先
 └── conftest.py
 ```
 
@@ -308,7 +318,7 @@ assert result.extracted_data["部品番号"].value == "A-123"
 7. **必須：Git コミット＆プッシュ**
 
 ### コミット前チェック
-- linter/formatter実行
+- `flake8 --select=E9,F main.py src tests`（CIと同じ検査）
 - すべてのテスト通過確認
 - ハードコードの有無を確認
 - UIを変更した場合は `python main.py ui` で実際に画面を操作して確認する（ユニットテストだけでは結合不具合を検出できない）
@@ -333,8 +343,8 @@ assert result.extracted_data["部品番号"].value == "A-123"
 ### A4特化の考慮事項
 - システムは210×297mm図面を期待（±2mm許容、縦・横）
 - 非A4サイズでも解析は行うが、UIで警告を表示する
+- A4判定に使うDPI（`image_processor._resolve_dpi`）: PDFは画像化時の標準DPI、画像は記録されたDPIが150〜600の範囲ならその値。DPIの記録がない、または72・96などソフトウェアの既定値の場合は実寸が分からないため、長辺をA4の長辺とみなした解像度を推定する（＝縦横比で判定する）
 - 複数ページのPDF・TIFFは1ページを1図面として扱う（`AnalysisResult.drawing_name` はページ番号付き）
-- DPIはメタデータから取得し、なければ300DPIとして扱う
 
 ### 日本語技術用語の最適化
 - 部品番号、材質、寸法などの標準用語

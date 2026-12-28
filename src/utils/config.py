@@ -223,6 +223,49 @@ class SystemConfig:
         except Exception as e:
             self.logger.error(f"設定ファイル保存エラー: {e}")
 
+    def export_without_secrets(self) -> Dict[str, Any]:
+        """APIキーを除いた設定のコピーを返す（設定ファイルのエクスポート用）
+
+        Returns:
+            Dict[str, Any]: APIキーをプレースホルダーに置き換えた設定。元の設定は変更しない
+        """
+        exported = copy.deepcopy(self.config)
+        exported.setdefault('openai', {})['api_key'] = API_KEY_PLACEHOLDER
+        return exported
+
+    def import_settings(self, imported: Any) -> None:
+        """エクスポートした設定を現在の設定に取り込んで保存する
+
+        取り込む設定に含まれない項目は現在の値を保つ。APIキーは、取り込む設定に
+        実際のキーが入っている場合だけ上書きする（プレースホルダーでは消さない）。
+
+        Args:
+            imported: 設定ファイルを読み込んだ内容
+
+        Raises:
+            ValueError: 設定の形式（セクション名 -> 設定の辞書）になっていない場合
+        """
+        if not isinstance(imported, dict) or not all(
+            isinstance(section, dict) for section in imported.values()
+        ):
+            raise ValueError("設定ファイルの形式が正しくありません")
+
+        imported = expand_env_vars(copy.deepcopy(imported))
+        imported_key = imported.get('openai', {}).get('api_key')
+        if not imported_key or imported_key == API_KEY_PLACEHOLDER:
+            imported.get('openai', {}).pop('api_key', None)
+
+        self.config = self._merge_configs(self.config, imported)
+        self.save()
+
+    def reset_to_defaults(self) -> None:
+        """設定を初期値に戻して保存する（設定ファイルに保存されているAPIキーは保持する）"""
+        api_key = self.get('openai.api_key')
+        self.config = copy.deepcopy(self.DEFAULT_CONFIG)
+        if api_key:
+            self.config['openai']['api_key'] = api_key
+        self.save()
+
     def validate(self) -> bool:
         """設定の妥当性をチェック"""
         errors = []

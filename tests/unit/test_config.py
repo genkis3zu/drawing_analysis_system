@@ -180,3 +180,65 @@ class TestSystemConfig:
 
         assert config.get_extraction_fields() == ["部品番号", "寸法"]
         assert set(config.get_field_hints()) <= {"部品番号", "寸法"}
+
+    def test_エクスポートはAPIキーを含まず元の設定を変えない(self, write_config):
+        """エクスポートした設定にAPIキーが含まれず、実行中の設定のAPIキーも消えないことをテスト"""
+        # Given
+        config = write_config('openai:\n  api_key: "key-from-file"\n')
+
+        # When
+        exported = config.export_without_secrets()
+
+        # Then
+        assert exported["openai"]["api_key"] == API_KEY_PLACEHOLDER
+        assert exported["openai"]["model"] == config.get_model()
+        assert config.get_api_key() == "key-from-file"
+
+    def test_インポートは含まれる項目だけを上書きしAPIキーを保つ(self, write_config):
+        """エクスポートした設定を取り込んでも、APIキーと取り込み対象外の項目が保たれることをテスト"""
+        # Given: APIキーと並列数を設定済みで、エクスポートした設定には別の抽出フィールドが入っている
+        max_workers = 2
+        config = write_config(
+            f'openai:\n  api_key: "key-from-file"\nprocessing:\n  max_workers: {max_workers}\n'
+        )
+        imported = {
+            "openai": {"api_key": API_KEY_PLACEHOLDER, "model": "imported-model"},
+            "extraction": {"default_fields": ["図番", "品名"]}
+        }
+
+        # When
+        config.import_settings(imported)
+        reloaded = SystemConfig(str(config.config_path))
+
+        # Then
+        assert reloaded.get_api_key() == "key-from-file"
+        assert reloaded.get_model() == "imported-model"
+        assert reloaded.get_extraction_fields() == ["図番", "品名"]
+        assert reloaded.get_processing_config()["max_workers"] == max_workers
+
+    @pytest.mark.parametrize("invalid", [None, "text", ["a", "b"], {"openai": "not-a-section"}])
+    def test_インポートは形式の違うファイルを拒否(self, write_config, invalid):
+        """設定の形式になっていない内容は取り込まず、現在の設定を変えないことをテスト"""
+        config = write_config('openai:\n  model: "current-model"\n')
+
+        with pytest.raises(ValueError):
+            config.import_settings(invalid)
+        assert config.get_model() == "current-model"
+
+    def test_リセットは初期値に戻しAPIキーを保つ(self, write_config):
+        """リセットで設定が初期値に戻り、設定ファイルのAPIキーは残ることをテスト"""
+        # Given
+        config = write_config(
+            'openai:\n  api_key: "key-from-file"\n  model: "custom-model"\n'
+            'extraction:\n  default_fields: ["図番"]\n'
+        )
+
+        # When
+        config.reset_to_defaults()
+        reloaded = SystemConfig(str(config.config_path))
+
+        # Then
+        assert reloaded.get_model() == DEFAULT_MODEL
+        assert reloaded.get_extraction_fields() == SystemConfig.DEFAULT_CONFIG["extraction"]["default_fields"]
+        assert reloaded.get_api_key() == "key-from-file"
+

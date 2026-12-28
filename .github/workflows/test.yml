@@ -8,12 +8,16 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
       # PDF読み込み用のPoppler
@@ -21,7 +25,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt flake8
+
+      # 構文エラー・未定義の名前・未使用のimportなど（書式の指摘は対象外）
+      - name: Lint
+        run: flake8 --select=E9,F main.py src tests
 
       - name: Run tests
         run: pytest

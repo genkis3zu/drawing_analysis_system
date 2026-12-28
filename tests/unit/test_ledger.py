@@ -2,6 +2,7 @@
 
 import csv
 import io
+from pathlib import Path
 
 import openpyxl
 import pytest
@@ -10,7 +11,6 @@ from src.models.analysis_result import AnalysisResult, ExtractionMethod, Extract
 from src.utils.database import DatabaseManager
 from src.utils.excel_manager import LEDGER_SHEET_NAME, ExcelManager
 from src.utils.ledger import (
-    COLUMN_CONFIDENCE,
     COLUMN_DRAWING,
     COLUMN_MISSING,
     COLUMN_REVIEW,
@@ -128,6 +128,33 @@ class TestLedger:
         assert first_row["材質"].fill.fill_type == "solid"
         assert first_row["部品番号"].fill.fill_type is None
         assert first_row["重量"].fill.fill_type is None
+
+
+class TestExcelTextCells:
+    """Excelへの抽出値の書き込みのテストクラス"""
+
+    def test_イコールで始まる値を数式にしない(self, tmp_path):
+        """「=」で始まる抽出値が、数式ではなく文字列としてExcelに書き込まれることをテスト"""
+        # Given
+        formula_like_value = "=H7"
+        result = make_result("in/a.png", {"精度": (formula_like_value, HIGH_CONFIDENCE)})
+        result.extracted_data["精度"].raw_value = formula_like_value
+        manager = ExcelManager({"output_dir": str(tmp_path), "template_dir": str(tmp_path)})
+
+        # When
+        batch_path = manager.export_batch_results([result], tmp_path / "batch.xlsx")
+        single_path = manager.export_single_result(result, tmp_path / "single.xlsx")
+
+        # Then: どのシートにも数式セルがなく、値がそのまま入っている
+        for path in (batch_path, single_path):
+            cells = [
+                cell
+                for sheet in openpyxl.load_workbook(path)
+                for row in sheet.iter_rows()
+                for cell in row
+            ]
+            assert not [cell.coordinate for cell in cells if cell.data_type == "f"]
+            assert formula_like_value in [cell.value for cell in cells]
 
 
 class TestAnalysisResultEditing:
@@ -332,4 +359,53 @@ class TestAnalysisHistory:
         assert len(corrections) == limit
         assert {correction["field_name"] for correction in corrections} == {"材質"}
         assert database.get_recent_corrections(limit=0) == []
+
+    def test_バックアップは指定先に復元可能な形で作成(self, database, results, tmp_path):
+        """バックアップが指定したディレクトリに作られ、同じ履歴を読み出せることをテスト"""
+        # Given
+        self._save(database, results[0])
+        backup_dir = tmp_path / "backups"
+
+        # When
+        backup_path = database.backup_database(str(backup_dir))
+
+        # Then
+        assert Path(backup_path).parent == backup_dir
+        restored = DatabaseManager(backup_path).get_analysis_results()
+        assert [record["drawing_path"] for record in restored] == ["in/a.png"]
+
+    def test_古い履歴だけを数えて削除(self, database, results):
+        """保持期間より前の解析履歴だけが件数に数えられ、削除されることをテスト"""
+        # Given: 400日前の履歴と、今日の履歴
+        old_id = self._save(database, results[0])
+        self._save(database, results[1])
+        with database.get_connection() as connection:
+            connection.execute(
+                "UPDATE analysis_results SET created_at = datetime('now', '-400 days') WHERE result_id = ?",
+                (old_id,)
+            )
+        retention_days = 365
+
+        # When
+        old_count = database.count_old_data(retention_days)
+        deleted = database.cleanup_old_data(retention_days)
+
+        # Then
+        assert old_count == 1
+        assert deleted == 1
+        assert [record["drawing_path"] for record in database.get_analysis_results()] == ["in/b.pdf"]
+
+    def test_処理に失敗した変更は保存されない(self, database, results):
+        """接続の利用中に例外が起きた場合、その変更が取り消されることをテスト"""
+        # Given
+        self._save(database, results[0])
+
+        # When: 削除した直後に例外が発生
+        with pytest.raises(RuntimeError):
+            with database.get_connection() as connection:
+                connection.execute("DELETE FROM analysis_results")
+                raise RuntimeError("処理の途中で失敗")
+
+        # Then
+        assert len(database.get_analysis_results()) == 1
 

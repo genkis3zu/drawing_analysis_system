@@ -20,6 +20,9 @@ SESSION_SKIPPED_PAGES = 'analysis_skipped_pages'
 # 画面に列挙する抽出フィールド名の区切り
 FIELD_SEPARATOR = '、'
 
+# 同名ファイルに付ける連番の開始値（2つ目のファイルが name_2 になる）
+FIRST_DUPLICATE_NUMBER = 2
+
 
 def show() -> None:
     """図面解析ページを表示"""
@@ -72,9 +75,29 @@ def _save_uploads(config: SystemConfig, uploaded_files: List[Any]) -> Path:
 
     for uploaded_file in uploaded_files:
         # ディレクトリ成分を取り除いたファイル名で保存する
-        (upload_dir / Path(uploaded_file.name).name).write_bytes(uploaded_file.getvalue())
+        save_path = unique_path(upload_dir / Path(uploaded_file.name).name)
+        save_path.write_bytes(uploaded_file.getvalue())
 
     return upload_dir
+
+
+def unique_path(path: Path) -> Path:
+    """同名のファイルが既にある場合に、連番を付けた別のパスを返す
+
+    別々のフォルダにある同じ名前の図面を同時にアップロードしても、上書きされないようにする。
+
+    Args:
+        path: 保存したいパス
+
+    Returns:
+        Path: 存在しないパス（例: drawing.png → drawing_2.png）
+    """
+    candidate = path
+    number = FIRST_DUPLICATE_NUMBER
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{number}{path.suffix}")
+        number += 1
+    return candidate
 
 
 def _run_analysis(config: SystemConfig, uploaded_files: List[Any]) -> None:

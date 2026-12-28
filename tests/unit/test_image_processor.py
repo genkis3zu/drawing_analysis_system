@@ -156,6 +156,75 @@ class TestA4ImageProcessor:
         assert info.is_valid_a4 == True
         assert info.orientation == "landscape"
 
+    @pytest.mark.parametrize("scan_dpi, metadata_dpi", [
+        (200, None),   # DPI情報のないスキャン画像
+        (96, 96),      # 画面解像度で書き出した画像（ソフトウェアの既定値のDPI）
+        (400, 72),     # 高解像度だがDPI情報が既定値のままの画像
+    ])
+    def test_a4図面解析_DPI情報が頼れない画像は縦横比で判定(self, processor, tmp_path, scan_dpi, metadata_dpi):
+        """信頼できるDPI情報がなくても、A4の縦横比の画像はA4として判定されることをテスト"""
+        # Given: A4を scan_dpi で画像化したサイズの画像
+        size = (
+            self._mm_to_px(processor.A4_WIDTH_MM, scan_dpi),
+            self._mm_to_px(processor.A4_HEIGHT_MM, scan_dpi)
+        )
+        image_path = tmp_path / "scan.png"
+        save_options = {"dpi": (metadata_dpi, metadata_dpi)} if metadata_dpi else {}
+        Image.new("RGB", size, "white").save(image_path, **save_options)
+
+        # When
+        info = processor.analyze_a4_drawing(str(image_path))
+
+        # Then: A4として判定され、解像度はA4と仮定した推定値になる
+        assert info.is_valid_a4 is True
+        assert info.dpi == pytest.approx(scan_dpi, abs=1)
+
+    def test_a4図面解析_縦横比が異なる画像はA4ではない(self, processor, tmp_path):
+        """DPI情報がなく、縦横比もA4と異なる画像はA4と判定されないことをテスト"""
+        # Given: 正方形の画像
+        image_path = tmp_path / "square.png"
+        Image.new("RGB", (2000, 2000), "white").save(image_path)
+
+        # When
+        info = processor.analyze_a4_drawing(str(image_path))
+
+        # Then
+        assert info.is_valid_a4 is False
+
+    def test_a4図面解析_実寸が分かる場合はA3をA4と判定しない(self, processor, tmp_path):
+        """DPIが記録されていて実寸が分かる場合、縦横比が同じA3はA4と判定されないことをテスト"""
+        # Given: 標準DPIのA3サイズ（A4の長辺 × A4の短辺の2倍）の画像
+        dpi = processor.STANDARD_DPI
+        size = (
+            self._mm_to_px(processor.A4_HEIGHT_MM, dpi),
+            self._mm_to_px(processor.A4_WIDTH_MM * 2, dpi)
+        )
+        image_path = tmp_path / "a3.png"
+        Image.new("RGB", size, "white").save(image_path, dpi=(dpi, dpi))
+
+        # When
+        info = processor.analyze_a4_drawing(str(image_path))
+
+        # Then
+        assert info.is_valid_a4 is False
+
+    def test_a4図面解析_PDFは実寸で判定(self, processor, tmp_path):
+        """PDFは実寸が分かるため、A4はA4、A3はA4ではないと判定されることをテスト"""
+        # Given: A4とA3のPDF
+        dpi = processor.STANDARD_DPI
+        a4_size = (
+            self._mm_to_px(processor.A4_WIDTH_MM, dpi),
+            self._mm_to_px(processor.A4_HEIGHT_MM, dpi)
+        )
+        a3_size = (a4_size[1], a4_size[0] * 2)
+        a4_path, a3_path = tmp_path / "a4.pdf", tmp_path / "a3.pdf"
+        Image.new("RGB", a4_size, "white").save(a4_path, resolution=dpi)
+        Image.new("RGB", a3_size, "white").save(a3_path, resolution=dpi)
+
+        # When/Then
+        assert processor.analyze_a4_drawing(str(a4_path)).is_valid_a4 is True
+        assert processor.analyze_a4_drawing(str(a3_path)).is_valid_a4 is False
+
     def test_送信用画像_上限以下はそのままPNG(self, processor, tmp_path):
         """長辺が上限以下の画像は縮小せずPNGで返すことをテスト"""
         # Given
