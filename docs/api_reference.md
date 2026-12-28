@@ -9,7 +9,6 @@ A4図面解析システムのAPI仕様書です。
 - [解析履歴API](#解析履歴api)
 - [Excel管理API](#excel管理api)
 - [バッチ処理API](#バッチ処理api)  
-- [Streamlit WebUI API](#streamlit-webui-api)
 - [共通データモデル](#共通データモデル)
 - [エラーハンドリング](#エラーハンドリング)
 
@@ -118,6 +117,35 @@ database.update_analysis_result(
 )
 database.delete_analysis_results([int(results[0].result_id)])
 ```
+
+### 確認済みと正解率
+
+```python
+from src.utils.ledger import build_field_statistics
+
+result.apply_edits({"材質": "SUS316"})   # 誤っていた値を修正
+result.mark_verified()                    # 残りの値をそのまま承認（図面全体を確認済みにする）
+
+field = result.extracted_data["材質"]
+field.is_verified        # True: 人が確認済み
+field.is_corrected       # True: AIの値と確定した値が異なる
+field.original_value     # AIが返していた値
+field.ai_confidence      # AIが返していた信頼度
+
+# フィールドごとの図面数・AIが抽出した件数・確認済み・修正あり・正解率・AIの平均信頼度
+statistics = build_field_statistics(results, config.get_extraction_fields())
+```
+
+正解率は、確認済みのフィールドのうちAIの値を修正せずに済んだ割合です（確認済みが0件の場合は `None`）。
+
+### 修正例
+
+```python
+corrections = database.get_recent_corrections(limit=5, field_names=["材質", "寸法"])
+# [{"field_name": "材質", "original_value": "SUS３０４", "corrected_value": "SUS304", "source_text": "材質 SUS304"}]
+```
+
+人がAIの値を修正した履歴を新しい順に返します（同じ内容の修正は1件にまとめます）。`extraction.correction_examples` が1以上の場合、解析時にこの修正例がプロンプトに含まれます。
 
 ## Excel管理API
 
@@ -266,7 +294,6 @@ config = {
     "input_dir": "data/input",      # 入力ディレクトリ（必須）
     "output_dir": "data/output",    # 出力ディレクトリ（必須）
     "max_workers": 4,               # 最大並列実行数（デフォルト: 4）
-    "batch_size": 10,               # バッチサイズ（デフォルト: 10）
     "supported_formats": [".png", ".jpg", ".jpeg"],  # 対応形式
     "retry_count": 2,               # リトライ回数（デフォルト: 2）
     "retry_wait_seconds": 1.0,      # リトライ前の待機秒数（デフォルト: 1.0）
@@ -341,15 +368,13 @@ print(f"検出ファイル数: {len(image_files)}")
 def process_batch(
     self,
     agent: DrawingAnalysisAgent,
-    progress_callback: Optional[Callable[[int, int, str], None]] = None,
-    resume_from_existing: bool = False
+    progress_callback: Optional[Callable[[int, int, str], None]] = None
 ) -> List[Optional[AnalysisResult]]
 ```
 
 **パラメータ:**
 - `agent`: 図面解析エージェント
 - `progress_callback`: 進捗コールバック関数 `(current, total, filename)`
-- `resume_from_existing`: 既存結果から再開するか
 
 **戻り値:**
 - `List[Optional[AnalysisResult]]`: 解析結果のリスト（失敗時はNone）
@@ -411,95 +436,6 @@ excel_path = processor.save_results(results)
 
 print(f"統計: {statistics}")
 print(f"結果保存先: {excel_path}")
-```
-
-## Streamlit WebUI API
-
-### StreamlitApp クラス
-
-WebUIの主要機能を提供するクラス。
-
-#### 初期化
-
-```python
-from src.ui.app_logic import StreamlitApp
-
-config = {
-    "upload_dir": "data/uploads",     # アップロードディレクトリ
-    "output_dir": "data/output",      # 出力ディレクトリ
-    "max_file_size_mb": 10,           # 最大ファイルサイズ（MB）
-    "allowed_extensions": [".png", ".jpg", ".jpeg"],  # 許可拡張子
-    "auto_save": True                 # 自動保存
-}
-
-app = StreamlitApp(config)
-```
-
-#### メソッド一覧
-
-##### validate_uploaded_file()
-
-アップロードファイルの検証を行います。
-
-```python
-def validate_uploaded_file(self, uploaded_file) -> Tuple[bool, str]
-```
-
-**戻り値:**
-- `Tuple[bool, str]`: (有効かどうか, メッセージ)
-
-##### analyze_drawing()
-
-図面解析を実行します。
-
-```python
-def analyze_drawing(self, uploaded_file, agent) -> AnalysisResult
-```
-
-##### update_analysis_result()
-
-解析結果を更新します。
-
-```python
-def update_analysis_result(
-    self, 
-    result: AnalysisResult, 
-    field_name: str, 
-    new_value: str
-) -> AnalysisResult
-```
-
-##### export_to_excel()
-
-解析結果をExcelに出力します。
-
-```python
-def export_to_excel(self, result: AnalysisResult) -> Path
-```
-
-##### run_batch_processing()
-
-バッチ処理を実行します。
-
-```python
-def run_batch_processing(self, input_dir: str, agent) -> Optional[Path]
-```
-
-**使用例:**
-
-```python
-# ファイル検証
-is_valid, message = app.validate_uploaded_file(uploaded_file)
-
-if is_valid:
-    # 解析実行
-    result = app.analyze_drawing(uploaded_file, agent)
-    
-    # 結果修正
-    updated_result = app.update_analysis_result(result, "部品番号", "A-456")
-    
-    # Excel出力
-    excel_path = app.export_to_excel(updated_result)
 ```
 
 ## 共通データモデル
@@ -606,37 +542,24 @@ from src.core.agent import DrawingAnalysisError
 
 ## 設定例
 
-### 本格運用向け設定
-
 ```python
 # Excel管理設定
 excel_config = {
     "output_dir": "/data/excel_output",
-    "template_dir": "/data/templates",
-    "default_template": "production_template.xlsx"
+    "template_dir": "/data/templates"
 }
 
 # バッチ処理設定
 batch_config = {
     "input_dir": "/data/batch_input",
     "output_dir": "/data/batch_output",
-    "max_workers": 8,               # CPU数に応じて調整
-    "batch_size": 20,
+    "max_workers": 8,               # APIのレート制限に応じて調整
     "supported_formats": [".png", ".jpg", ".jpeg", ".pdf"],
     "retry_count": 3
-}
-
-# WebUI設定
-ui_config = {
-    "upload_dir": "/tmp/uploads",
-    "output_dir": "/data/ui_output",
-    "max_file_size_mb": 50,
-    "allowed_extensions": [".png", ".jpg", ".jpeg", ".pdf"],
-    "auto_save": True
 }
 ```
 
 ## バージョン情報
 
-- **API Version**: 1.2.0
-- **最終更新**: 2026年12月22日
+- **API Version**: 1.3.0
+- **最終更新**: 2026年12月28日
