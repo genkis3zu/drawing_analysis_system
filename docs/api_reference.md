@@ -118,6 +118,14 @@ database.update_analysis_result(
 database.delete_analysis_results([int(results[0].result_id)])
 ```
 
+データベース接続を直接使う場合は、`with database.get_connection() as connection:` の形で使用します（処理後にコミットして接続を閉じ、例外時はロールバックします）。
+
+```python
+backup_path = database.backup_database("database/backups")   # 解析履歴のバックアップ
+old_count = database.count_old_data(365)                      # 365日より前の履歴の件数
+deleted = database.cleanup_old_data(365)                      # 365日より前の履歴を削除
+```
+
 ### 確認済みと正解率
 
 ```python
