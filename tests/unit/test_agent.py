@@ -193,7 +193,7 @@ class TestDrawingAnalysisAgent:
         prompt = completions.calls[0]["messages"][0]["content"][0]["text"]
         for field_name in default_fields:
             assert f"- {field_name}" in prompt
-    
+
     def test_図面解析_フィールドのヒントをプロンプトに含める(self, make_agent, drawing_path, analysis_payload):
         """フィールドごとのヒントがAIに伝わることをテスト"""
         # Given
@@ -202,14 +202,59 @@ class TestDrawingAnalysisAgent:
             [make_response(json.dumps(analysis_payload))],
             default_fields=["部品番号"], field_hints={"部品番号": hint}
         )
-        
+
         # When
         agent.analyze_drawing(drawing_path)
-        
+
         # Then
         prompt = completions.calls[0]["messages"][0]["content"][0]["text"]
         assert f"- 部品番号: {hint}" in prompt
-    
+
+    def test_図面解析_過去の修正例をプロンプトに含める(self, make_agent, drawing_path, analysis_payload):
+        """人が修正した内容が、次の解析のプロンプトに修正例として含まれることをテスト"""
+        # Given: 1回目の解析結果の材質を人が修正して保存
+        agent, completions = make_agent(
+            [make_response(json.dumps(analysis_payload))],
+            default_fields=["部品番号", "材質"], correction_example_limit=5
+        )
+        first = agent.analyze_drawing(drawing_path)
+        first.apply_edits({"材質": "SUS316L"})
+        agent.db_manager.update_analysis_result(
+            int(first.result_id),
+            {name: field.to_dict() for name, field in first.extracted_data.items()},
+            first.confidence_score
+        )
+
+        # When
+        agent.analyze_drawing(drawing_path)
+
+        # Then: 1回目のプロンプトには修正例がなく、2回目には含まれる
+        first_prompt, second_prompt = (
+            call["messages"][0]["content"][0]["text"] for call in completions.calls
+        )
+        assert "過去の修正例" not in first_prompt
+        assert "- 材質: 「SUS304」と読み取った → 正しくは「SUS316L」" in second_prompt
+
+    def test_図面解析_修正例は無効にできる(self, make_agent, drawing_path, analysis_payload):
+        """件数を0にすると、修正があってもプロンプトに含めないことをテスト"""
+        # Given
+        agent, completions = make_agent(
+            [make_response(json.dumps(analysis_payload))], correction_example_limit=0
+        )
+        first = agent.analyze_drawing(drawing_path)
+        first.apply_edits({"材質": "SUS316L"})
+        agent.db_manager.update_analysis_result(
+            int(first.result_id),
+            {name: field.to_dict() for name, field in first.extracted_data.items()},
+            first.confidence_score
+        )
+
+        # When
+        agent.analyze_drawing(drawing_path)
+
+        # Then
+        assert "過去の修正例" not in completions.calls[-1]["messages"][0]["content"][0]["text"]
+
     def test_図面解析_応答にない指定フィールドも結果に含める(self, make_agent, drawing_path, analysis_payload):
         """AIが返さなかった指定フィールドは空値・信頼度0で結果に含めることをテスト"""
         # Given
@@ -217,14 +262,14 @@ class TestDrawingAnalysisAgent:
         agent, _ = make_agent(
             [make_response(json.dumps(analysis_payload))], default_fields=["部品番号", missing_field]
         )
-        
+
         # When
         result = agent.analyze_drawing(drawing_path)
-        
+
         # Then
         assert result.extracted_data[missing_field].value == ""
         assert result.extracted_data[missing_field].confidence == 0.0
-    
+
     def test_図面解析_推論の深さが設定されていれば送信(self, make_agent, drawing_path, analysis_payload):
         """推論の深さを設定した場合は送信されることをテスト"""
         # Given
@@ -232,26 +277,26 @@ class TestDrawingAnalysisAgent:
         agent, completions = make_agent(
             [make_response(json.dumps(analysis_payload))], reasoning_effort=reasoning_effort
         )
-        
+
         # When
         agent.analyze_drawing(drawing_path)
-        
+
         # Then
         assert completions.calls[0]["reasoning_effort"] == reasoning_effort
-    
+
     def test_図面解析_StructuredOutputs無効時はJSONモード(self, make_agent, drawing_path, analysis_payload):
         """Structured Outputs を無効にした場合はJSONモードで送信することをテスト"""
         # Given
         agent, completions = make_agent(
             [make_response(json.dumps(analysis_payload))], structured_output=False
         )
-        
+
         # When
         agent.analyze_drawing(drawing_path)
-        
+
         # Then
         assert completions.calls[0]["response_format"] == JSON_OBJECT_FORMAT
-    
+
     def test_図面解析_StructuredOutputs非対応モデルはJSONモードで再実行(
         self, make_agent, drawing_path, analysis_payload
     ):
@@ -260,15 +305,15 @@ class TestDrawingAnalysisAgent:
         agent, completions = make_agent(
             [make_bad_request_error("response_format"), make_response(json.dumps(analysis_payload))]
         )
-        
+
         # When
         result = agent.analyze_drawing(drawing_path)
-        
+
         # Then
         assert len(completions.calls) == 2
         assert completions.calls[1]["response_format"] == JSON_OBJECT_FORMAT
         assert "部品番号" in result.extracted_data
-    
+
     def test_図面解析_複数ページPDFの指定ページを解析(self, make_agent, tmp_path, analysis_payload):
         """複数ページのPDFで、指定したページの画像が送信されることをテスト"""
         # Given: 1ページ目が白、2ページ目が黒のPDF
@@ -276,22 +321,22 @@ class TestDrawingAnalysisAgent:
         pages = [Image.new("RGB", A4_SIZE_PX, color) for color in ("white", "black")]
         pages[0].save(pdf_path, save_all=True, append_images=pages[1:], resolution=TEST_DPI)
         agent, completions = make_agent([make_response(json.dumps(analysis_payload))])
-        
+
         # When
         result = agent.analyze_drawing(str(pdf_path), page=2)
-        
+
         # Then
         url = completions.calls[0]["messages"][0]["content"][1]["image_url"]["url"]
         sent_image = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
         assert sent_image.convert("L").getpixel((0, 0)) == 0
         assert result.page == 2
         assert result.drawing_name == "drawings.pdf (p.2)"
-    
+
     def test_図面解析_範囲外のページはエラー(self, make_agent, drawing_path, analysis_payload):
         """存在しないページを指定した場合は解析エラーになり、APIを呼ばないことをテスト"""
         # Given
         agent, completions = make_agent([make_response(json.dumps(analysis_payload))])
-        
+
         # When/Then
         with pytest.raises(DrawingAnalysisError, match="ページ番号"):
             agent.analyze_drawing(drawing_path, page=2)
@@ -373,7 +418,7 @@ class TestDrawingAnalysisAgent:
 
         # When
         agent.analyze_drawing(drawing_path)
-        history = agent.get_analysis_history()
+        history = agent.db_manager.get_analysis_results()
 
         # Then
         assert len(history) == 1
@@ -522,7 +567,7 @@ class TestCreateAgentFromConfig:
 
 class TestResponseSchema:
     """Structured Outputs 用スキーマのテストクラス"""
-    
+
     @staticmethod
     def _collect_objects(schema):
         """スキーマ内のすべてのオブジェクト定義を再帰的に集める"""
@@ -533,18 +578,18 @@ class TestResponseSchema:
             for value in schema.values():
                 objects.extend(TestResponseSchema._collect_objects(value))
         return objects
-    
+
     def test_strictモードの制約を満たす(self):
         """全オブジェクトが「全プロパティ必須・追加プロパティ禁止」であることをテスト"""
         objects = self._collect_objects(build_response_schema())
-        
+
         assert objects
         for definition in objects:
             assert definition["additionalProperties"] is False
             assert set(definition["required"]) == set(definition["properties"])
-    
+
     def test_フィールドタイプは定義済みの値のみ(self):
         """field_type の候補が FieldType と一致することをテスト"""
         field_schema = build_response_schema()["properties"]["fields"]["items"]
-        
+
         assert set(field_schema["properties"]["field_type"]["enum"]) == {t.value for t in FieldType}

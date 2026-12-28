@@ -34,12 +34,11 @@ REQUIRED_PACKAGES = {
     'streamlit': 'streamlit',
     'pandas': 'pandas',
     'numpy': 'numpy',
-    'opencv-python': 'cv2',
+    'opencv-python-headless': 'cv2',
     'Pillow': 'PIL',
     'pdf2image': 'pdf2image',
     'openpyxl': 'openpyxl',
-    'PyYAML': 'yaml',
-    'plotly': 'plotly'
+    'PyYAML': 'yaml'
 }
 
 # Streamlitのデフォルトポート番号
@@ -59,44 +58,42 @@ def find_missing_packages() -> List[str]:
 
 def init_project_structure():
     """プロジェクト構造を初期化"""
-    
+
     directories = [
         'data/input',
         'data/output',
-        'data/samples', 
-        'data/temp',
-        'data/excel_templates',
-        'data/excel_output',
+        'data/uploads',
+        'data/samples',
         'database',
         'logs'
     ]
-    
+
     created_dirs = []
     for directory in directories:
         dir_path = PROJECT_ROOT / directory
         if not dir_path.exists():
             dir_path.mkdir(parents=True, exist_ok=True)
             created_dirs.append(directory)
-    
+
     if created_dirs:
         print(f"[OK] ディレクトリを作成しました: {', '.join(created_dirs)}")
-    
+
     return True
 
 def run_streamlit_app(port: int = DEFAULT_UI_PORT):
     """Streamlit アプリケーションを起動
-    
+
     Args:
         port: Streamlitのポート番号
     """
-    
+
     try:
         streamlit_path = PROJECT_ROOT / "src" / "ui" / "streamlit_app.py"
-        
+
         if not streamlit_path.exists():
             print(f"[ERROR] Streamlitアプリファイルが見つかりません: {streamlit_path}")
             return False
-        
+
         # Streamlit コマンド構築
         cmd = [
             sys.executable, "-m", "streamlit", "run",
@@ -106,16 +103,16 @@ def run_streamlit_app(port: int = DEFAULT_UI_PORT):
             "--browser.gatherUsageStats", "false",
             "--server.fileWatcherType", "none"
         ]
-        
+
         print("[START] A4図面解析システムを起動しています...")
         print(f"   URL: http://localhost:{port}")
         print("   [STOP] 停止: Ctrl+C")
         print("-" * 60)
-        
+
         # Streamlit実行
         result = subprocess.run(cmd, cwd=PROJECT_ROOT)
         return result.returncode == 0
-        
+
     except KeyboardInterrupt:
         print("\n[OK] アプリケーションを停止しました")
         return True
@@ -133,56 +130,56 @@ def run_batch_processing(
     output_dir: Optional[str] = None
 ) -> bool:
     """バッチ処理を実行
-    
+
     Args:
         config: システム設定
         input_dir: 入力ディレクトリ。None の場合は設定値を使用
         output_dir: 出力ディレクトリ。None の場合は設定値を使用
-        
+
     Returns:
         bool: 1件以上の解析に成功した場合 True
     """
-    
+
     try:
         # ディレクトリ設定
         input_dir_path = input_dir or config.get('files.input_directory', 'data/input')
         output_dir_path = output_dir or config.get('files.output_directory', 'data/output')
-        
+
         print(f"[INPUT] 入力ディレクトリ: {input_dir_path}")
         print(f"[OUTPUT] 出力ディレクトリ: {output_dir_path}")
-        
+
         # 入力ディレクトリチェック
         if not Path(input_dir_path).is_dir():
             print(f"[ERROR] 入力ディレクトリが存在しません: {input_dir_path}")
             return False
-        
+
         from src.core.agent import create_agent_from_config
         from src.utils.batch_processor import create_batch_processor
-        
+
         supported_formats = config.get_supported_formats()
         processor = create_batch_processor(config, input_dir_path, output_dir_path)
-        
+
         # 対応ファイル検索（複数ページのPDF・TIFFは1ページ = 1図面）
         drawings = processor.discover_drawings()
         if not drawings:
             print("[WARN] 処理対象ファイルが見つかりません")
             print(f"   対応形式: {', '.join(supported_formats)}")
             return False
-        
+
         file_count = len({task[0] for task in drawings})
         print(f"[SCAN] 処理対象: {file_count}ファイル / {len(drawings)}図面")
         skipped_pages = processor.processing_stats['skipped_pages']
         if skipped_pages:
             print(f"[WARN] 1ファイルあたりの上限を超えた{skipped_pages}ページは解析しません")
-        
+
         agent = create_agent_from_config(config)
         print(f"[PROCESSING] バッチ処理を開始します... (モデル: {agent.model})")
-        
+
         def show_progress(current: int, total: int, filename: str) -> None:
             print(f"   [{current}/{total}] {filename}")
-        
+
         summary = processor.run(agent, progress_callback=show_progress)
-        
+
         # 結果表示
         print("\n" + "=" * 50)
         print("[RESULTS] バッチ処理結果")
@@ -192,77 +189,77 @@ def run_batch_processing(
         print(f"処理失敗: {summary['error_files']}")
         print(f"平均信頼度: {summary['average_confidence']:.1%}")
         print(f"処理時間: {summary['total_time']:.1f}秒")
-        
+
         if summary['report_path']:
             print(f"Excelレポート: {summary['report_path']}")
-        
+
         errors = summary['errors']
         if errors:
             print("\n[ERROR] エラー詳細:")
             for error in errors[:MAX_DISPLAYED_ERRORS]:
                 print(f"   - {error.get('file', '不明')}: {error.get('error', '不明なエラー')}")
-            
+
             if len(errors) > MAX_DISPLAYED_ERRORS:
                 print(f"   ... 他{len(errors) - MAX_DISPLAYED_ERRORS}件のエラー")
-        
+
         return summary['successful_files'] > 0
-        
+
     except Exception as e:
         print(f"[ERROR] バッチ処理エラー: {e}")
         return False
 
 def show_system_status(config: SystemConfig):
     """システム状態を表示
-    
+
     Args:
         config: システム設定
     """
-    
+
     try:
-        
+
         print("[STATUS] A4図面解析システム 状態確認")
         print("=" * 60)
-        
+
         # 基本情報
         print("[INFO] プロジェクト情報")
         print(f"   プロジェクトルート: {PROJECT_ROOT}")
         print(f"   設定ファイル: {config.config_path}")
         print(f"   設定有効性: {'有効' if config.validate() else '無効'}")
-        
+
         # データベース状態
         print("\n[DATA] データベース情報")
         db_config = config.get_database_config()
         db_path = Path(db_config['path'])
-        
+
         if db_path.exists():
             db_size = db_path.stat().st_size / (1024 * 1024)  # MB
             print(f"   パス: {db_path}")
             print(f"   サイズ: {db_size:.2f} MB")
-            
+
             # データベース統計
             try:
                 db_manager = DatabaseManager(str(db_path))
                 db_info = db_manager.get_database_info()
-                
+
                 if 'table_counts' in db_info:
                     print("   [INFO] テーブル情報:")
                     for table, count in db_info['table_counts'].items():
                         print(f"      - {table}: {count}件")
-                
+
             except Exception as e:
                 print(f"   [WARN] データベース詳細取得エラー: {e}")
         else:
             print("   [ERROR] データベースファイルが存在しません")
-        
+
         # ディレクトリ状態
         print("\n[DIRECTORIES] ディレクトリ状態")
         directories = [
             ('入力', config.get('files.input_directory', 'data/input')),
             ('出力', config.get('files.output_directory', 'data/output')),
-            ('サンプル', config.get('files.samples_directory', 'data/samples')),
-            ('テンプレート', config.get('excel.template_directory', 'data/excel_templates'))
+            ('アップロード', config.get('files.upload_directory', 'data/uploads')),
+            ('サンプル', config.get('files.samples_directory', 'data/samples'))
         ]
-        
+
         for name, dir_path in directories:
             path = Path(dir_path)
             if path.exists():
@@ -270,7 +267,7 @@ def show_system_status(config: SystemConfig):
                 print(f"   [OK] {name}: {path} ({file_count}ファイル)")
             else:
                 print(f"   [ERROR] {name}: {path} (存在しません)")
-        
+
         # API設定
         print("\n[API] API設定")
         api_key = config.get_api_key()
@@ -278,9 +275,9 @@ def show_system_status(config: SystemConfig):
             print(f"   [OK] OpenAI API: 設定済み (***{api_key[-4:]})")
         else:
             print("   [ERROR] OpenAI API: 未設定（環境変数 OPENAI_API_KEY または config.yaml）")
-        
+
         print(f"   モデル: {config.get_model()}")
-        
+
         # 依存関係チェック
         print("\n[PACKAGES] 依存関係")
         missing = find_missing_packages()
@@ -289,40 +286,40 @@ def show_system_status(config: SystemConfig):
                 print(f"   [ERROR] {package}: 未インストール")
             else:
                 print(f"   [OK] {package}: インストール済み")
-        
+
         if missing:
             print("\n[INSTALL] 不足パッケージのインストール:")
             print(f"   pip install {' '.join(missing)}")
-        
+
         return len(missing) == 0
-        
+
     except Exception as e:
         print(f"[ERROR] システム状態確認エラー: {e}")
         return False
 
 def setup_system(config: SystemConfig):
     """システムセットアップ
-    
+
     Args:
         config: システム設定
     """
-    
+
     print("[SETUP] A4図面解析システム セットアップ")
     print("=" * 60)
-    
+
     try:
         # 1. ディレクトリ初期化
         print("[1] ディレクトリ構造を初期化...")
         init_project_structure()
-        
+
         # 2. 設定ファイル確認・作成
         print("\n[2] 設定ファイルを確認...")
-        
+
         if config.validate():
             print("   [OK] 設定ファイルは有効です")
         else:
             print("   [WARN] 設定ファイルに問題があります")
-        
+
         # 3. データベース初期化
         print("\n[3] データベースを初期化...")
         try:
@@ -331,18 +328,18 @@ def setup_system(config: SystemConfig):
             print("   [OK] データベース初期化完了")
         except Exception as e:
             print(f"   [ERROR] データベース初期化エラー: {e}")
-        
+
         # 4. サンプルファイル作成
         print("\n[4] サンプルファイルを作成...")
         create_sample_files()
-        
+
         # 5. 依存関係チェック
         print("\n[5] 依存関係をチェック...")
         if check_dependencies():
             print("   [OK] 全ての依存関係が満たされています")
         else:
             print("   [WARN] 不足している依存関係があります")
-        
+
         print("\n" + "=" * 60)
         print("[OK] セットアップ完了!")
         print("\n[NEXT] 次のステップ:")
@@ -350,16 +347,16 @@ def setup_system(config: SystemConfig):
         print("2. python main.py ui でWebアプリを起動")
         print("3. data/samples/ のサンプル図面で動作確認")
         print("4. python main.py status でシステム状態を確認")
-        
+
         return True
-        
+
     except Exception as e:
         print(f"[ERROR] セットアップエラー: {e}")
         return False
 
 def create_sample_files():
     """サンプルファイルを作成"""
-    
+
     # README for samples
     samples_dir = PROJECT_ROOT / "data" / "samples"
     readme_content = """# A4図面サンプルディレクトリ
@@ -369,7 +366,7 @@ def create_sample_files():
 ## 対応フォーマット
 - PNG (推奨)
 - PDF
-- JPG/JPEG  
+- JPG/JPEG
 - TIFF
 
 ## 推奨仕様
@@ -388,21 +385,19 @@ def create_sample_files():
 - 電気部品図面: 抵抗、コンデンサ、ICなど
 - 組立図面: 製品の組み立て手順図
 """
-    
+
     readme_path = samples_dir / "README.md"
     if not readme_path.exists():
         with open(readme_path, 'w', encoding='utf-8') as f:
             f.write(readme_content)
         print("   [FILE] サンプルREADME作成")
-    
+
     # gitkeep for empty directories
     empty_dirs = [
         PROJECT_ROOT / "data" / "input",
-        PROJECT_ROOT / "data" / "output",
-        PROJECT_ROOT / "data" / "temp",
-        PROJECT_ROOT / "data" / "excel_output"
+        PROJECT_ROOT / "data" / "output"
     ]
-    
+
     for dir_path in empty_dirs:
         gitkeep_path = dir_path / ".gitkeep"
         if not gitkeep_path.exists():
@@ -410,9 +405,9 @@ def create_sample_files():
 
 def check_dependencies() -> bool:
     """依存関係をチェック"""
-    
+
     missing_packages = find_missing_packages()
-    
+
     if missing_packages:
         print("   [ERROR] 不足している依存関係:")
         for package in missing_packages:
@@ -420,22 +415,22 @@ def check_dependencies() -> bool:
         print("\n   [INSTALL] インストールコマンド:")
         print(f"      pip install {' '.join(missing_packages)}")
         return False
-    
+
     return True
 
 def run_tests(config: SystemConfig):
     """基本的なテストを実行
-    
+
     Args:
         config: システム設定
     """
-    
+
     print("[TEST] システムテスト実行")
     print("=" * 40)
-    
+
     tests_passed = 0
     tests_total = 0
-    
+
     # テスト1: 設定ファイル読み込み
     tests_total += 1
     try:
@@ -446,7 +441,7 @@ def run_tests(config: SystemConfig):
             print("[ERROR] 設定ファイル検証失敗")
     except Exception as e:
         print(f"[ERROR] 設定ファイル読み込みエラー: {e}")
-    
+
     # テスト2: データベース接続
     tests_total += 1
     try:
@@ -459,7 +454,7 @@ def run_tests(config: SystemConfig):
             print("[ERROR] データベース接続失敗")
     except Exception as e:
         print(f"[ERROR] データベース接続エラー: {e}")
-    
+
     # テスト3: 画像処理
     tests_total += 1
     try:
@@ -469,7 +464,7 @@ def run_tests(config: SystemConfig):
         tests_passed += 1
     except Exception as e:
         print(f"[ERROR] 画像処理モジュールエラー: {e}")
-    
+
     # テスト4: エクセル処理
     tests_total += 1
     try:
@@ -479,13 +474,13 @@ def run_tests(config: SystemConfig):
         tests_passed += 1
     except Exception as e:
         print(f"[ERROR] エクセル処理モジュールエラー: {e}")
-    
+
     print(f"\n[RESULTS] テスト結果: {tests_passed}/{tests_total} 通過")
     return tests_passed == tests_total
 
 def main():
     """メイン関数"""
-    
+
     parser = argparse.ArgumentParser(
         description="A4図面解析システム",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -499,100 +494,102 @@ def main():
   python main.py test                   # システムテスト実行
         """
     )
-    
+
     parser.add_argument(
         'command',
         choices=['ui', 'batch', 'setup', 'status', 'test'],
         help='実行コマンド'
     )
-    
+
     parser.add_argument(
         '--input', '-i',
         help='入力ディレクトリ (batch用)',
         default=None
     )
-    
+
     parser.add_argument(
-        '--output', '-o', 
+        '--output', '-o',
         help='出力ディレクトリ (batch用)',
         default=None
     )
-    
+
     parser.add_argument(
         '--config', '-c',
-        help='設定ファイルパス',
-        default='config.yaml'
+        help='設定ファイルパス（省略時は環境変数 DRAWING_ANALYSIS_CONFIG、なければ config.yaml）',
+        default=None
     )
-    
+
     parser.add_argument(
         '--verbose', '-v',
         action='store_true',
         help='詳細ログ出力'
     )
-    
+
     parser.add_argument(
         '--port',
         type=int,
         default=DEFAULT_UI_PORT,
         help='Streamlitポート番号 (ui用)'
     )
-    
+
     args = parser.parse_args()
-    
+
     # 設定読み込み
     try:
-        os.environ[CONFIG_PATH_ENV_VAR] = args.config
+        # UIのプロセスにも同じ設定ファイルを使わせる
+        if args.config:
+            os.environ[CONFIG_PATH_ENV_VAR] = args.config
         config = SystemConfig(args.config)
-        
+
         if args.verbose:
             config.set('logging.level', 'DEBUG')
-        
+
         setup_logging(config)
-        
+
     except Exception as e:
         print(f"[ERROR] 設定ファイル読み込みエラー: {e}")
         return 1
-    
+
     # ログ設定
     logger = logging.getLogger(__name__)
     logger.info(f"A4図面解析システム開始: {args.command}")
-    
+
     try:
         success = False
-        
+
         if args.command == 'ui':
             success = run_streamlit_app(port=args.port)
-            
+
         elif args.command == 'batch':
             success = run_batch_processing(
                 config,
                 input_dir=args.input,
                 output_dir=args.output
             )
-            
+
         elif args.command == 'setup':
             success = setup_system(config)
-            
+
         elif args.command == 'status':
             success = show_system_status(config)
-            
+
         elif args.command == 'test':
             success = run_tests(config)
-        
+
         return 0 if success else 1
-        
+
     except KeyboardInterrupt:
         print("\n[STOP] ユーザーによって中断されました")
         return 1
-        
+
     except Exception as e:
         logger.error(f"実行エラー: {e}")
         print(f"[ERROR] 予期しないエラーが発生しました: {e}")
-        
+
         if args.verbose:
             import traceback
             traceback.print_exc()
-        
+
         return 1
 
 if __name__ == "__main__":
