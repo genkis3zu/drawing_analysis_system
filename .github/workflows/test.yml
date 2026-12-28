@@ -16,12 +16,37 @@ jobs:
           python-version: "3.13"
           cache: pip
 
-      # PDF読み込み用のPopplerと、OpenCVが必要とするlibGL
+      # PDF読み込み用のPoppler
       - name: Install system packages
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils libgl1
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
       - name: Run tests
         run: pytest
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build image
+        run: docker build -t drawing-analysis .
+
+      # PDF読み込み（Poppler）と主要な依存が使えること
+      - name: Check dependencies in image
+        run: >
+          docker run --rm drawing-analysis sh -c
+          "pdftoppm -v && python -c 'import cv2, pdf2image, streamlit, openai'"
+
+      # Web UIが起動してヘルスチェックに応答すること
+      - name: Start container and wait for health check
+        run: |
+          docker run -d --name app -p 8501:8501 drawing-analysis
+          for i in $(seq 1 30); do
+            if curl -fs http://localhost:8501/_stcore/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs app
+          exit 1

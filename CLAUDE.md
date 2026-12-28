@@ -35,7 +35,12 @@ python main.py status
 
 # 詳細ログ出力
 python main.py --verbose ui
+
+# Dockerで起動（設定・データ・履歴・ログはホスト側のフォルダに保存）
+OPENAI_API_KEY="sk-..." docker compose up -d
 ```
+
+設定ファイルは `--config`、なければ環境変数 `DRAWING_ANALYSIS_CONFIG`、それもなければ `config.yaml` を使う。
 
 ### テスト実行
 ```bash
@@ -81,12 +86,12 @@ PDF入力にはPoppler（`pdftoppm`）が別途必要。
 5. **src/utils/batch_processor.py** - 並列バッチ処理（`run()` で実行〜Excel保存、`create_batch_processor()` で設定から作成）
 6. **src/utils/ledger.py** - 図面×フィールドの一覧表（UI・Excel・CSVで共通）
 7. **src/utils/excel_manager.py** - Excel出力管理（一覧・サマリー・詳細シート）
-8. **src/utils/database.py** - SQLite（解析履歴の保存・修正・削除）
+8. **src/utils/database.py** - SQLite（解析履歴の保存・修正・削除、修正例の取得）
 9. **src/ui/streamlit_app.py** - Web UIのエントリーポイント（`st.navigation` でページ構成）
-10. **src/ui/result_views.py** - 結果の一覧・図面と並べた確認画面・ダウンロード（各ページ共通）
+10. **src/ui/result_views.py** - 結果の一覧・フィールド別の精度・図面と並べた確認画面・ダウンロード（各ページ共通）
 11. **src/ui/views/** - 各ページ（analysis, batch, history, settings）
-12. **src/ui/app_logic.py** - 画面描画から独立したUIロジック
-13. **src/models/** - データモデル（analysis_result, drawing）
+12. **src/models/** - データモデル（analysis_result, drawing）
+13. **Dockerfile / docker-compose.yml** - コンテナでの実行（設定・データ・履歴・ログはボリューム）
 
 `src/ui/` に `pages/` という名前のディレクトリを作らないこと（Streamlitが自動でマルチページとして検出する）。
 
@@ -97,14 +102,19 @@ PDF入力にはPoppler（`pdftoppm`）が別途必要。
 4. 送信用画像の作成（`image_processor.prepare_image_for_upload`：PNGに変換、長辺を上限まで縮小）
 5. AI解析（`agent._request_analysis`：Chat Completions API、Structured Outputs）
 6. 応答の正規化（`agent._post_process_results`）とSQLiteへの保存
-7. 一覧表示 → 図面と並べてユーザーが確認・修正（修正はDBにも反映）
+7. 一覧表示 → 図面と並べてユーザーが確認・修正 →「確認済みにする」（DBにも反映）
 8. Excel / CSV出力
+9. 確認結果からフィールド別の正解率を集計し、修正例を次回の解析プロンプトに反映
 
 ### 解析結果の考え方
 - **要確認**: 値はあるが信頼度が `extraction.confidence_threshold` 未満のフィールド
 - **未抽出**: 値が空のフィールド（図面に記載がない、または読み取れなかった）。信頼度は0
 - **総合信頼度**: 値が抽出できたフィールドだけの平均（未抽出は含めない）
 - **図面上の表記**（`ExtractionResult.raw_value`）: AIが値の根拠にした表記の書き写し。ユーザーが図面と照合するための情報
+- **確認済み**（`ExtractionResult.is_verified`）: 人がそのまま承認、または修正した値。初めて確認したときにAIの元の値と信頼度を `original_value` / `original_confidence` に保存する。確認済みの値は信頼度1.0として扱い、要確認から外れる
+- **修正あり**（`is_corrected`）: 確認済みのうち、AIの値と人が確定した値が異なるもの
+- **正解率**: 確認済みのフィールドのうち修正なしの割合（`ledger.build_field_statistics`）。ヒントやモデルを変えた効果を測る指標
+- **修正例**: 修正ありのフィールドを新しい順に数件、次回以降の解析プロンプトに含める（`agent._build_correction_examples`、`extraction.correction_examples` で件数指定、0で無効）
 - 信頼度はAIの自己申告であり保証ではない。UIや文言で精度を保証するような表現をしない
 
 ### OpenAI API利用上の注意
@@ -131,6 +141,7 @@ openai:
 
 extraction:
   confidence_threshold: 0.7  # 要確認とする信頼度の閾値
+  correction_examples: 5     # 解析プロンプトに含める修正例の件数（0で無効）
   default_fields:            # 読み取る項目（一覧表の列順）
     - "図面番号"
     - "材質"
@@ -152,10 +163,9 @@ data/
   input/           # フォルダ一括処理の入力図面
   output/          # フォルダ一括処理のExcelレポート
   uploads/         # Web UIからアップロードされた図面（履歴の確認用に保持）
-  excel_output/    # Excel出力
   samples/         # テスト用サンプルA4図面
 database/
-  drawing_analysis.db  # 結果とテンプレートのSQLiteデータベース（実行時に自動作成）
+  drawing_analysis.db  # 解析履歴のSQLiteデータベース（実行時に自動作成）
 logs/
   drawing_analysis.log  # アプリケーションログ
 tests/
@@ -222,6 +232,8 @@ except DrawingAnalysisError as e:
 ```
 
 ### 設定管理・コード品質
+- 設定項目・画面の入力欄は、実際に動作に反映されるものだけを置く（効果のない項目を残さない）
+- 使われなくなったコードは、テストごと削除する
 - 設定値は環境変数または設定ファイルから読み込む
 - magic numberは定数として定義する
 - ハードコードされた値は許可しない
@@ -255,9 +267,8 @@ tests/
 │   ├── test_config.py           # 設定管理
 │   ├── test_image_processor.py  # A4判定・送信用画像
 │   ├── test_batch_processor.py  # バッチ処理
-│   ├── test_ledger.py           # 一覧表・結果の修正・解析履歴
-│   ├── test_excel_manager.py    # Excel出力
-│   └── test_streamlit_app.py    # UIロジック
+│   ├── test_ledger.py           # 一覧表・確認済みと正解率・解析履歴・修正例
+│   └── test_excel_manager.py    # Excel出力
 └── conftest.py
 ```
 

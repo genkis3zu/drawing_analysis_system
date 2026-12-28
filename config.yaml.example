@@ -18,6 +18,7 @@ openai:
 # 抽出設定
 extraction:
   confidence_threshold: 0.7   # これ未満の信頼度のフィールドを「要確認」として表示・色付け
+  correction_examples: 5      # 人が修正した内容（読み間違いの例）を次回以降の解析に反映する件数。0で無効
   # 図面から読み取る項目。この順が一覧表とExcelの列順になります
   default_fields:
     - "図面番号"
@@ -40,7 +41,6 @@ files:
   input_directory: "${INPUT_DIR:-data/input/}"       # フォルダ一括処理の入力
   output_directory: "${OUTPUT_DIR:-data/output/}"    # フォルダ一括処理のExcelレポート出力先
   upload_directory: "${UPLOAD_DIR:-data/uploads/}"   # Web UIからアップロードされた図面の保存先
-  temp_directory: "${TEMP_DIR:-data/temp/}"
   supported_formats: [".jpg", ".jpeg", ".png", ".pdf", ".tif", ".tiff"]
   max_pages_per_file: 50      # 複数ページのPDF・TIFFで解析する最大ページ数（1ページ = APIリクエスト1回）
 

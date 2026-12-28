@@ -96,14 +96,14 @@ class TestSystemConfig:
     def test_ユーザー設定とデフォルト設定をマージ(self, write_config):
         """指定した値だけが上書きされ、他はデフォルト値になることをテスト"""
         # Given
-        batch_size = 3
-        config = write_config(f"processing:\n  batch_size: {batch_size}\n")
+        retry_attempts = 7
+        config = write_config(f"processing:\n  retry_attempts: {retry_attempts}\n")
 
         # When
         processing_config = config.get_processing_config()
 
         # Then
-        assert processing_config["batch_size"] == batch_size
+        assert processing_config["retry_attempts"] == retry_attempts
         assert processing_config["max_workers"] == SystemConfig.DEFAULT_CONFIG["processing"]["max_workers"]
 
     def test_設定変更がデフォルト設定を書き換えない(self, write_config):
@@ -158,25 +158,25 @@ class TestSystemConfig:
         config = write_config("ui:\n  theme: light\n")
 
         assert {".jpg", ".pdf", ".tif"} <= set(config.get_supported_formats())
-    
+
     def test_抽出フィールドとヒントを保存して読み込む(self, write_config, tmp_path):
         """抽出フィールドの順序とヒントが保存後も保たれることをテスト"""
         # Given
         config = write_config("ui:\n  theme: light\n")
         fields = {"図番": "表題欄の右下", " 品名 ": "", "": "名前のない行は無視"}
-        
+
         # When
         config.set_extraction_fields(fields)
         config.save()
         reloaded = SystemConfig(str(config.config_path))
-        
+
         # Then
         assert reloaded.get_extraction_fields() == ["図番", "品名"]
         assert reloaded.get_field_hints() == {"図番": "表題欄の右下"}
-    
+
     def test_旧形式の設定ファイルでもヒントが壊れない(self, write_config):
         """default_fields だけを持つ旧設定で、存在しないフィールドのヒントが混ざらないことをテスト"""
         config = write_config('extraction:\n  default_fields: ["部品番号", "寸法", "部品番号"]\n')
-        
+
         assert config.get_extraction_fields() == ["部品番号", "寸法"]
         assert set(config.get_field_hints()) <= {"部品番号", "寸法"}

@@ -179,6 +179,7 @@ class DrawingAnalysisAgent:
         field_hints: Optional[Dict[str, str]] = None,
         reasoning_effort: Optional[str] = None,
         structured_output: bool = True,
+        correction_example_limit: int = 0,
         client: Optional[Any] = None
     ):
         """初期化
@@ -196,6 +197,7 @@ class DrawingAnalysisAgent:
             field_hints: フィールド名 -> 抽出のヒント（どこに書かれているか、書式など）
             reasoning_effort: 推論の深さ。None の場合はモデルのデフォルト値を使う
             structured_output: Structured Outputs（JSONスキーマ準拠の応答）を使うか
+            correction_example_limit: 過去に人が修正した内容をプロンプトに含める件数（0で無効）
             client: OpenAIクライアント（テスト時などに差し替える）
         """
         self.client = client or openai.OpenAI(api_key=api_key, timeout=timeout_seconds)
@@ -208,6 +210,7 @@ class DrawingAnalysisAgent:
         self.field_hints = dict(field_hints or {})
         self.reasoning_effort = reasoning_effort
         self.structured_output = structured_output
+        self.correction_example_limit = correction_example_limit
         self.db_manager = DatabaseManager(database_path)
         self.image_processor = A4ImageProcessor()
         self.logger = logging.getLogger(__name__)
@@ -316,22 +319,6 @@ class DrawingAnalysisAgent:
             self.logger.error(f"図面解析エラー: {e}")
             raise DrawingAnalysisError(str(e)) from e
 
-    def get_analysis_history(self, limit: int = 100) -> List[Dict[str, Any]]:
-        """解析履歴を取得
-
-        Args:
-            limit: 取得する最大件数
-
-        Returns:
-            List[Dict[str, Any]]: 新しい順の解析履歴（result_id, drawing_path, confidence_score など）
-        """
-
-        try:
-            return self.db_manager.get_analysis_results(limit)
-        except Exception as e:
-            self.logger.error(f"解析履歴取得エラー: {e}")
-            return []
-
     def _create_request(
         self,
         image_path: str,
@@ -380,9 +367,55 @@ class DrawingAnalysisAgent:
             fields_text = "図面に記載されている主要な項目すべて（識別情報、材質、寸法、仕様、管理情報）"
 
         prompt = f"{self.base_prompt}\n## 抽出するフィールド\n{fields_text}\n"
+        prompt += self._build_correction_examples(target_fields)
         if request.product_type:
             prompt += f"\n## 補足\n製品タイプ: {request.product_type.value}\n"
         return prompt
+    
+    def _build_correction_examples(self, target_fields: List[str]) -> str:
+        """過去に人が修正した内容を、プロンプトに含める修正例の文章にする
+        
+        Args:
+            target_fields: 抽出対象のフィールド名（空の場合は全フィールドの修正例を使う）
+            
+        Returns:
+            str: 修正例のセクション。修正例がない、または無効の場合は空文字
+        """
+        if self.correction_example_limit <= 0:
+            return ""
+        
+        try:
+            corrections = self.db_manager.get_recent_corrections(
+                self.correction_example_limit, target_fields or None
+            )
+        except Exception as e:
+            # 修正例は補助情報なので、取得できなくても解析は続ける
+            self.logger.warning(f"修正例を取得できませんでした: {e}")
+            return ""
+        
+        if not corrections:
+            return ""
+        
+        lines = []
+        for correction in corrections:
+            original = (
+                f"「{correction['original_value']}」と読み取った"
+                if correction['original_value'] else "読み取れなかった"
+            )
+            corrected = (
+                f"正しくは「{correction['corrected_value']}」"
+                if correction['corrected_value'] else "正しくは記載なし"
+            )
+            source = f"（図面上の表記: {correction['source_text']}）" if correction['source_text'] else ""
+            lines.append(f"- {correction['field_name']}: {original} → {corrected}{source}")
+        
+        return (
+            "\n## 過去の修正例\n"
+            "以前の別の図面の読み取りで、人が次のように修正しました。同じ種類の読み間違いを避けるための"
+            "参考です。今回の図面の値は、必ず今回の図面の記載から読み取ってください"
+            "（修正例の値をそのまま使わない）。\n"
+            + "\n".join(lines) + "\n"
+        )
 
     def _request_analysis(
         self,
@@ -628,5 +661,6 @@ def create_agent_from_config(config: SystemConfig) -> DrawingAnalysisAgent:
         default_fields=config.get_extraction_fields(),
         field_hints=config.get_field_hints(),
         reasoning_effort=openai_config['reasoning_effort'],
-        structured_output=openai_config['structured_output']
+        structured_output=openai_config['structured_output'],
+        correction_example_limit=config.get_correction_example_limit()
     )

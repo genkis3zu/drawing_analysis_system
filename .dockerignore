@@ -1,0 +1,18 @@
+# イメージに含めないもの（ローカルの設定・データ・履歴はボリュームで渡す）
+.git
+.github
+.claude
+.pytest_cache
+__pycache__
+*.pyc
+venv
+.venv
+config.yaml
+config/
+data/
+database/
+logs/
+tests/
+docs/
+htmlcov/
+.coverage
