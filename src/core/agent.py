@@ -134,6 +134,29 @@ def normalize_confidence(value: Any) -> float:
     return min(max(confidence, 0.0), 1.0)
 
 
+def normalize_value(value: Any) -> str:
+    """AIが返した値をテキストに変換する
+
+    Structured Outputs では文字列で返るが、JSONモードに下げた場合は数値・配列・
+    オブジェクトで返ることがある。一覧表やExcelで同じように扱えるよう文字列にそろえる。
+
+    Args:
+        value: AIが返した値
+
+    Returns:
+        str: テキストにした値（値がない場合は空文字）
+    """
+    if value is None:
+        return ''
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (list, tuple)):
+        return ', '.join(normalize_value(item) for item in value)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
 def collect_raw_fields(raw_results: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """AIの応答からフィールド名ごとの抽出データを取り出す
 
@@ -371,19 +394,19 @@ class DrawingAnalysisAgent:
         if request.product_type:
             prompt += f"\n## 補足\n製品タイプ: {request.product_type.value}\n"
         return prompt
-    
+
     def _build_correction_examples(self, target_fields: List[str]) -> str:
         """過去に人が修正した内容を、プロンプトに含める修正例の文章にする
-        
+
         Args:
             target_fields: 抽出対象のフィールド名（空の場合は全フィールドの修正例を使う）
-            
+
         Returns:
             str: 修正例のセクション。修正例がない、または無効の場合は空文字
         """
         if self.correction_example_limit <= 0:
             return ""
-        
+
         try:
             corrections = self.db_manager.get_recent_corrections(
                 self.correction_example_limit, target_fields or None
@@ -392,10 +415,10 @@ class DrawingAnalysisAgent:
             # 修正例は補助情報なので、取得できなくても解析は続ける
             self.logger.warning(f"修正例を取得できませんでした: {e}")
             return ""
-        
+
         if not corrections:
             return ""
-        
+
         lines = []
         for correction in corrections:
             original = (
@@ -408,7 +431,7 @@ class DrawingAnalysisAgent:
             )
             source = f"（図面上の表記: {correction['source_text']}）" if correction['source_text'] else ""
             lines.append(f"- {correction['field_name']}: {original} → {corrected}{source}")
-        
+
         return (
             "\n## 過去の修正例\n"
             "以前の別の図面の読み取りで、人が次のように修正しました。同じ種類の読み間違いを避けるための"
@@ -545,14 +568,15 @@ class DrawingAnalysisAgent:
         extracted_data: Dict[str, ExtractionResult] = {}
 
         for field_name, field_data in collect_raw_fields(raw_results).items():
-            value = field_data.get('value')
+            value = normalize_value(field_data.get('value'))
             position = field_data.get('position')
             source_text = field_data.get('source_text', field_data.get('raw_value'))
 
             extracted_data[field_name] = ExtractionResult(
                 field_name=field_name,
-                value='' if value is None else value,
-                confidence=normalize_confidence(field_data.get('confidence')) if value is not None else 0.0,
+                value=value,
+                # 値が読み取れなかったフィールドは、AIが信頼度を付けていても0として扱う
+                confidence=normalize_confidence(field_data.get('confidence')) if value else 0.0,
                 position=position if isinstance(position, dict) else None,
                 extraction_method=normalize_extraction_method(field_data.get('extraction_method')),
                 field_type=normalize_field_type(field_data.get('field_type')),

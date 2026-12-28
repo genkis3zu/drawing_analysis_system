@@ -143,19 +143,22 @@ def show_results(
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     col_excel, col_csv, _ = st.columns([1, 1, 2])
+    # ファイルの中身はボタンが押されたときに作る（履歴が多いとExcelの作成に数秒かかるため）
     col_excel.download_button(
         "📥 Excelでダウンロード",
-        data=build_excel_report(results, field_names, threshold),
+        data=lambda: build_excel_report(results, field_names, threshold),
         file_name=f"drawing_analysis_{timestamp}.xlsx",
         mime=EXCEL_MIME_TYPE,
+        on_click="ignore",
         key=f"{key_prefix}_download_excel",
         width='stretch'
     )
     col_csv.download_button(
         "📥 CSVでダウンロード",
-        data=ledger_to_csv(rows, field_names),
+        data=lambda: ledger_to_csv(rows, field_names),
         file_name=f"drawing_analysis_{timestamp}.csv",
         mime=CSV_MIME_TYPE,
+        on_click="ignore",
         key=f"{key_prefix}_download_csv",
         width='stretch'
     )
@@ -168,11 +171,13 @@ def show_results(
         format_func=lambda index: results[index].drawing_name,
         key=f"{key_prefix}_review_select"
     )
+    # 状態の表示領域は常に確保する（表示の有無で後続の要素の位置が変わらないようにする）
+    status_area = st.container()
     selected_row = rows[selected_index]
     if selected_row[COLUMN_VERIFIED]:
-        st.success("✓ この図面は確認済みです")
+        status_area.success("✓ この図面は確認済みです")
     elif selected_row[COLUMN_REVIEW]:
-        st.warning(f"⚠️ 要確認のフィールド: {selected_row[COLUMN_REVIEW]}")
+        status_area.warning(f"⚠️ 要確認のフィールド: {selected_row[COLUMN_REVIEW]}")
     _show_review(results, selected_index, config, threshold, key_prefix, allow_delete)
 
 
@@ -251,7 +256,10 @@ def _show_review(
                 COLUMN_SOURCE_TEXT: field.raw_value or ''
             }
             for name, field in result.extracted_data.items()
-        ])
+        ], columns=[COLUMN_FIELD, COLUMN_VALUE, COLUMN_FIELD_CONFIDENCE, COLUMN_STATUS, COLUMN_SOURCE_TEXT])
+
+        if table.empty:
+            st.info("この図面からは値を抽出できませんでした。「設定 → 抽出フィールド」で読み取る項目を指定してください。")
 
         edited = st.data_editor(
             table,

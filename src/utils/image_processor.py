@@ -69,14 +69,14 @@ class A4ImageProcessor:
     A4_WIDTH_MM = 210
     A4_HEIGHT_MM = 297
 
+    # 1インチのミリメートル数
+    MM_PER_INCH = 25.4
+
     # 標準DPI
     STANDARD_DPI = 300
+    # スキャナの解像度として信頼するDPIの範囲（範囲外は72・96などソフトウェアの既定値とみなす）
     MIN_DPI = 150
     MAX_DPI = 600
-
-    # A4サイズのピクセル数（300DPI）
-    A4_WIDTH_PX = int(A4_WIDTH_MM * STANDARD_DPI / 25.4)
-    A4_HEIGHT_PX = int(A4_HEIGHT_MM * STANDARD_DPI / 25.4)
 
     # A4サイズの許容誤差（mm）
     SIZE_TOLERANCE_MM = 2  # より厳密な±2mm
@@ -95,7 +95,7 @@ class A4ImageProcessor:
 
     def __init__(self):
         self.logger = logging.getLogger(__name__)
-    
+
     def get_page_count(self, file_path: str) -> int:
         """図面ファイルのページ数を取得する
 
@@ -130,28 +130,28 @@ class A4ImageProcessor:
             file_path: 図面ファイルのパス
             page: 解析するページ番号（1始まり。PDF・TIFFのみ有効）
         """
-        
+
         try:
             # 画像読み込み
             image = self._load_image(file_path, page)
             if image is None:
                 raise ValueError("画像の読み込みに失敗しました")
-            
+
             # 画像サイズ取得
             height, width = image.shape[:2]
-            
-            # DPI取得
-            dpi = self._get_image_dpi(file_path)
-            
+
+            # DPI取得（信頼できるDPI情報がなければ、A4と仮定した解像度を推定する）
+            dpi = self._resolve_dpi(file_path, width, height)
+
             # 向き判定
             orientation = "portrait" if height > width else "landscape"
-            
+
             # A4サイズ判定
             is_valid_a4, scale_factor = self._check_a4_size(width, height, dpi)
-            
+
             # 品質スコア計算
             quality_score = self._calculate_quality_score(image)
-            
+
             return A4DrawingInfo(
                 width=width,
                 height=height,
@@ -161,11 +161,11 @@ class A4ImageProcessor:
                 scale_factor=scale_factor,
                 quality_score=quality_score
             )
-        
+
         except Exception as e:
             self.logger.error(f"図面解析エラー: {e}")
             raise
-    
+
     def prepare_image_for_upload(
         self,
         file_path: str,
@@ -226,15 +226,15 @@ class A4ImageProcessor:
         Returns:
             Optional[CVImage]: BGR形式の画像。読み込めない場合は None
         """
-        
+
         try:
             file_path_obj = Path(str(file_path))
             suffix = file_path_obj.suffix.lower()
-            
+
             if suffix == PDF_SUFFIX:
                 if not PDF_SUPPORT:
                     raise ValueError("PDF support is not available. Please install pdf2image package.")
-                
+
                 # 指定ページを画像に変換
                 pages = pdf2image.convert_from_path(
                     str(file_path_obj),
@@ -253,64 +253,96 @@ class A4ImageProcessor:
             else:
                 # 画像ファイルを直接読み込み
                 image = cv2.imread(str(file_path_obj))
-            
+
             if is_valid_image(image):
                 return cast(ImageType, image)
-            
+
             raise ValueError("画像の読み込みに失敗しました")
-        
+
         except Exception as e:
             self.logger.error(f"画像読み込みエラー: {e}")
             return None
-    
-    def _get_image_dpi(self, file_path: str) -> int:
-        """画像のDPIを取得"""
-        
+
+    def _read_dpi_metadata(self, file_path: str) -> Optional[int]:
+        """画像ファイルに記録されているDPIを読み取る（記録がなければ None）"""
+
         try:
             with Image.open(file_path) as img:
                 dpi = img.info.get('dpi')
                 if dpi:
                     # PNGはピクセル/メートルで保存されるため 299.9994 のような値になる
                     return round(float(dpi[0]))
-            
-            # DPI情報がない場合は標準DPIを使用
-            return self.STANDARD_DPI
-        
         except Exception:
+            pass
+        return None
+
+    def _get_image_dpi(self, file_path: str) -> int:
+        """画像のDPIを取得（記録がなければ標準DPI）"""
+
+        return self._read_dpi_metadata(file_path) or self.STANDARD_DPI
+
+    def _resolve_dpi(self, file_path: str, width: int, height: int) -> int:
+        """A4判定に使うDPIを決める
+
+        スキャナの解像度として妥当なDPI（MIN_DPI〜MAX_DPI）が記録されていればそれを使う。
+        DPI情報がない画像や、72・96のようなソフトウェアの既定値しか入っていない画像は
+        実寸が分からないため、長辺をA4の長辺とみなした解像度を推定する。この場合、
+        A4かどうかは縦横比で判定することになる。
+
+        Args:
+            file_path: 図面ファイルのパス
+            width: 画像の幅（ピクセル）
+            height: 画像の高さ（ピクセル）
+
+        Returns:
+            int: A4判定に使うDPI
+        """
+        if Path(str(file_path)).suffix.lower() == PDF_SUFFIX:
+            # PDFは標準DPIで画像化しているため、実寸が分かっている
             return self.STANDARD_DPI
-    
+
+        metadata_dpi = self._read_dpi_metadata(file_path)
+        if metadata_dpi is not None and self.MIN_DPI <= metadata_dpi <= self.MAX_DPI:
+            return metadata_dpi
+
+        return max(1, round(max(width, height) * self.MM_PER_INCH / self.A4_HEIGHT_MM))
+
     def _check_a4_size(self, width: int, height: int, dpi: int) -> Tuple[bool, float]:
-        """A4サイズかどうかを判定"""
-        
-        # DPIの妥当性チェック
-        if not self.MIN_DPI <= dpi <= self.MAX_DPI:
-            self.logger.warning(f"不適切なDPI値: {dpi}. 標準DPIを使用します。")
-            dpi = self.STANDARD_DPI
-        
+        """A4サイズかどうかを判定
+
+        Args:
+            width: 画像の幅（ピクセル）
+            height: 画像の高さ（ピクセル）
+            dpi: 画像の解像度
+
+        Returns:
+            Tuple[bool, float]: A4（縦または横、±SIZE_TOLERANCE_MM）かどうかと、A4に合わせる倍率
+        """
+
         # 実際のサイズ（mm）
-        actual_width_mm = width * 25.4 / dpi
-        actual_height_mm = height * 25.4 / dpi
-        
+        actual_width_mm = width * self.MM_PER_INCH / dpi
+        actual_height_mm = height * self.MM_PER_INCH / dpi
+
         # アスペクト比チェック（縦向き・横向きそれぞれのA4比率と比較する）
         actual_ratio = actual_width_mm / actual_height_mm
         portrait_a4_ratio = self.A4_WIDTH_MM / self.A4_HEIGHT_MM
         landscape_a4_ratio = self.A4_HEIGHT_MM / self.A4_WIDTH_MM
-        
+
         # 縦向きと横向きの両方でチェック
         is_portrait_a4 = (
             abs(actual_width_mm - self.A4_WIDTH_MM) <= self.SIZE_TOLERANCE_MM and
             abs(actual_height_mm - self.A4_HEIGHT_MM) <= self.SIZE_TOLERANCE_MM and
             abs(actual_ratio - portrait_a4_ratio) <= self.RATIO_TOLERANCE
         )
-        
+
         is_landscape_a4 = (
             abs(actual_width_mm - self.A4_HEIGHT_MM) <= self.SIZE_TOLERANCE_MM and
             abs(actual_height_mm - self.A4_WIDTH_MM) <= self.SIZE_TOLERANCE_MM and
             abs(actual_ratio - landscape_a4_ratio) <= self.RATIO_TOLERANCE
         )
-        
+
         is_valid_a4 = is_portrait_a4 or is_landscape_a4
-        
+
         # スケール係数計算
         if is_portrait_a4:
             scale_factor = self.A4_WIDTH_MM / actual_width_mm
@@ -321,38 +353,38 @@ class A4ImageProcessor:
             portrait_ratio = actual_width_mm / actual_height_mm
             landscape_ratio = actual_height_mm / actual_width_mm
             a4_ratio = self.A4_WIDTH_MM / self.A4_HEIGHT_MM
-            
+
             if abs(portrait_ratio - a4_ratio) < abs(landscape_ratio - a4_ratio):
                 scale_factor = self.A4_WIDTH_MM / actual_width_mm
             else:
                 scale_factor = self.A4_HEIGHT_MM / actual_width_mm
-        
+
         return is_valid_a4, scale_factor
-    
+
     def _calculate_quality_score(self, image: CVImage) -> float:
         """画質スコアを計算"""
-        
+
         try:
             # グレースケール変換
             if len(image.shape) == 3:
                 gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
             else:
                 gray = image
-            
+
             # コントラストスコア
             contrast_score = float(np.std(gray) / 128)
-            
+
             # シャープネススコア
             laplacian = cv2.Laplacian(gray, cv2.CV_64F)
             sharpness_score = float(np.std(laplacian) / 128)
-            
+
             # ノイズスコア（低いほど良い）
             noise_score = 1.0 - float(cv2.meanStdDev(gray)[1][0][0] / 128)
-            
+
             # 最終スコア（0-1）
             quality_score = (contrast_score + sharpness_score + noise_score) / 3
             return min(max(quality_score, 0.0), 1.0)
-        
+
         except Exception:
             return 0.5
-    
+

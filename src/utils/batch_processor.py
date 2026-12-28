@@ -16,6 +16,9 @@ from .image_processor import A4ImageProcessor, PDF_SUFFIX, TIFF_SUFFIXES
 # 複数ページを持ちうる形式（それ以外はファイルを開かずに1ページとして扱う）
 MULTI_PAGE_SUFFIXES = {PDF_SUFFIX, *TIFF_SUFFIXES}
 
+# 隠しファイルの接頭辞
+HIDDEN_FILE_PREFIX = '.'
+
 # 1ファイルあたりの最大解析ページ数のデフォルト値
 DEFAULT_MAX_PAGES_PER_FILE = 50
 
@@ -109,10 +112,14 @@ class BatchProcessor:
         Returns:
             List[Path]: 検出された画像ファイルのリスト
         """
+        supported_suffixes = {suffix.lower() for suffix in self.supported_formats}
         image_files = []
 
         for file_path in self.input_dir.iterdir():
-            if file_path.is_file() and file_path.suffix.lower() in self.supported_formats:
+            # 「.」で始まるファイル（macOSの ._name.png など）は図面ではないため対象外
+            if file_path.name.startswith(HIDDEN_FILE_PREFIX):
+                continue
+            if file_path.is_file() and file_path.suffix.lower() in supported_suffixes:
                 image_files.append(file_path)
 
         # ファイル名でソート

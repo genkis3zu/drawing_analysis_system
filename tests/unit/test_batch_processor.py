@@ -11,9 +11,8 @@ TDDアプローチに従い、実装前にテストを作成。
 import pytest
 from pathlib import Path
 import tempfile
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from datetime import datetime
-from typing import List, Dict, Any
 
 from src.utils.batch_processor import BatchProcessor
 from src.models.analysis_result import AnalysisResult, ExtractionResult
@@ -392,4 +391,18 @@ class TestBatchProcessor:
 
         # Then
         assert summary["average_confidence"] == pytest.approx(extracted_confidence)
+
+    def test_隠しファイルと大文字の拡張子(self, batch_processor, temp_dir):
+        """隠しファイルは対象外にし、拡張子は大文字・小文字を区別せずに検出することをテスト"""
+        # Given
+        input_dir = temp_dir / "input"
+        input_dir.mkdir(exist_ok=True)
+        for name in ["drawing.PNG", "._drawing.png", ".hidden.jpg", "notes.txt"]:
+            (input_dir / name).write_bytes(b"dummy")
+
+        # When
+        detected = batch_processor.discover_images()
+
+        # Then
+        assert [path.name for path in detected] == ["drawing.PNG"]
 

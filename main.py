@@ -478,6 +478,28 @@ def run_tests(config: SystemConfig):
     print(f"\n[RESULTS] テスト結果: {tests_passed}/{tests_total} 通過")
     return tests_passed == tests_total
 
+def use_project_root_as_working_directory(args: argparse.Namespace) -> None:
+    """作業ディレクトリをプロジェクトルートに移す
+
+    設定ファイル内の相対パス（data/ や database/ など）を、どのディレクトリから
+    実行してもプロジェクトルート基準で解釈するため。コマンドラインや環境変数で
+    渡されたパスは、実行したディレクトリ基準のまま使えるよう先に絶対パスにする。
+
+    Args:
+        args: コマンドライン引数（config / input / output を絶対パスに書き換える）
+    """
+    for name in ('config', 'input', 'output'):
+        value = getattr(args, name)
+        if value:
+            setattr(args, name, str(Path(value).resolve()))
+
+    config_from_env = os.environ.get(CONFIG_PATH_ENV_VAR)
+    if config_from_env:
+        os.environ[CONFIG_PATH_ENV_VAR] = str(Path(config_from_env).resolve())
+
+    os.chdir(PROJECT_ROOT)
+
+
 def main():
     """メイン関数"""
 
@@ -533,6 +555,8 @@ def main():
     )
 
     args = parser.parse_args()
+
+    use_project_root_as_working_directory(args)
 
     # 設定読み込み
     try:

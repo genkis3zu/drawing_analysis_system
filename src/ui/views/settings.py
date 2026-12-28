@@ -1,26 +1,56 @@
 # src/ui/views/settings.py
 
 import os
-import sys
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+import yaml
 
-# プロジェクトルートをパスに追加
-project_root = Path(__file__).parent.parent.parent.parent
-sys.path.append(str(project_root))
-
-from src.utils.config import API_KEY_ENV_VAR, API_KEY_PLACEHOLDER, DEFAULT_MODEL, RETIRED_MODELS
-from src.utils.database import DatabaseManager
 from src.ui.components import NotificationManager
+from src.utils.config import API_KEY_ENV_VAR, DEFAULT_MODEL, RETIRED_MODELS
+from src.utils.database import DatabaseManager
+
+
+# 再描画後に表示するメッセージを保持するセッションのキー
+FLASH_MESSAGE_KEY = "settings_flash_message"
+
+# 設定の値を保持している入力欄のキー（設定を外から書き換えたときに作り直す）
+FIELDS_EDITOR_KEY = "extraction_fields_editor"
+DIRECTORY_INPUT_KEY_PREFIX = "dir_"
+
+
+def reload_with_message(message: str) -> None:
+    """設定の変更を画面全体（サイドバーや他のタブの入力欄）に反映して、結果を表示する
+
+    入力欄が以前の値を持ち続けないよう、設定値を保持している入力欄の状態を消してから
+    再描画する。
+
+    Args:
+        message: 再描画後に表示するメッセージ
+    """
+    for key in list(st.session_state.keys()):
+        if key == FIELDS_EDITOR_KEY or str(key).startswith(DIRECTORY_INPUT_KEY_PREFIX):
+            del st.session_state[key]
+
+    st.session_state[FLASH_MESSAGE_KEY] = message
+    st.rerun()
+
 
 def show():
     """設定ページを表示"""
 
     st.title("⚙️ 設定")
     st.markdown("抽出するフィールドやAPIなど、システムの各種設定を管理します。")
+
+    # 画面全体を再描画した後に、直前の操作の結果を表示する。
+    # 表示領域は常に確保しておく（メッセージの有無で後続の要素の位置が変わると、
+    # 次の操作のときに選択中のタブが先頭に戻ってしまうため）
+    message_area = st.container()
+    flash_message = st.session_state.pop(FLASH_MESSAGE_KEY, None)
+    if flash_message:
+        message_area.success(flash_message)
 
     # タブ構成
     tab_fields, tab1, tab2, tab3, tab4 = st.tabs(
@@ -79,7 +109,7 @@ def show_extraction_fields_tab():
         num_rows="dynamic",
         width='stretch',
         hide_index=True,
-        key="extraction_fields_editor"
+        key=FIELDS_EDITOR_KEY
     )
     st.caption("行の追加は表の最下行から、削除は行を選択してDeleteキーで行えます。")
 
@@ -144,8 +174,7 @@ def show_api_settings_tab():
         if st.button("🔄 APIキー更新"):
             if new_api_key and new_api_key.strip():
                 config.update('openai.api_key', new_api_key.strip())
-                NotificationManager.show_success("APIキーを更新しました")
-                st.rerun()
+                reload_with_message("APIキーを更新しました")
             else:
                 NotificationManager.show_error("APIキーを入力してください")
 
@@ -210,7 +239,8 @@ def show_api_settings_tab():
                     None if reasoning_effort == REASONING_EFFORT_DEFAULT_LABEL else reasoning_effort
                 )
                 config.save()
-                NotificationManager.show_success("API設定を保存しました")
+                # サイドバーのモデル表示にも反映する
+                reload_with_message("API設定を保存しました")
             else:
                 NotificationManager.show_error("モデルIDを入力してください")
 
@@ -295,7 +325,9 @@ def show_system_settings_tab():
 
     for label, config_key in DIRECTORY_SETTINGS.items():
         current_value = config.get(config_key, "")
-        new_value = st.text_input(f"{label}:", value=current_value, key=f"dir_{config_key}")
+        new_value = st.text_input(
+            f"{label}:", value=current_value, key=f"{DIRECTORY_INPUT_KEY_PREFIX}{config_key}"
+        )
         directory_values[config_key] = new_value
 
         if not Path(new_value).exists():
@@ -351,6 +383,27 @@ def show_system_settings_tab():
             NotificationManager.show_error(f"ディレクトリを作成できませんでした: {e}")
 
 
+# 古いデータの保持期間（日）の入力範囲と初期値
+MIN_RETENTION_DAYS = 1
+MAX_RETENTION_DAYS = 3650
+DEFAULT_RETENTION_DAYS = 365
+
+BYTES_PER_MB = 1024 * 1024
+
+# 古い解析履歴の削除を確認するチェックボックスのキー
+CLEANUP_CONFIRM_KEY = "cleanup_confirmed"
+
+
+def _create_database() -> DatabaseManager:
+    """設定されているデータベースに接続する"""
+    return DatabaseManager(st.session_state.config.get_database_config()['path'])
+
+
+def _backup_directory() -> Path:
+    """データベースのバックアップ先ディレクトリを返す"""
+    return Path(st.session_state.config.get_database_config()['backup_path'])
+
+
 def show_database_management_tab():
     """データベース管理タブ"""
 
@@ -366,7 +419,6 @@ def show_database_management_tab():
 
     st.markdown("---")
 
-    # データベース操作
     col1, col2 = st.columns(2)
 
     with col1:
@@ -378,219 +430,142 @@ def show_database_management_tab():
         if st.button("🔍 整合性チェック", width='stretch'):
             check_database_integrity()
 
-        if st.button("📊 統計更新", width='stretch'):
-            update_database_statistics()
-
     with col2:
-        st.markdown("### 💾 バックアップ・復元")
+        st.markdown("### 💾 バックアップ")
 
         if st.button("💾 バックアップ作成", width='stretch'):
             create_database_backup()
 
-        # バックアップファイル一覧
         show_backup_files()
 
     # データクリーンアップ
-    st.markdown("### 🗑️ データクリーンアップ")
+    st.markdown("### 🗑️ 古い解析履歴の削除")
 
-    col1, col2 = st.columns(2)
+    cleanup_days = st.number_input(
+        "保持する期間（日）:",
+        min_value=MIN_RETENTION_DAYS,
+        max_value=MAX_RETENTION_DAYS,
+        value=DEFAULT_RETENTION_DAYS,
+        help="この日数より前に解析した履歴が削除の対象になります（アップロードした図面ファイルは削除されません）"
+    )
 
-    with col1:
-        cleanup_days = st.number_input(
-            "古いデータの保持期間（日）:",
-            min_value=1,
-            max_value=365,
-            value=30,
-            help="この日数より古いデータを削除対象とします"
-        )
+    try:
+        old_count = _create_database().count_old_data(int(cleanup_days))
+    except Exception as e:
+        st.error(f"解析履歴の件数を取得できませんでした: {e}")
+        return
 
-    with col2:
-        if st.button("🗑️ 古いデータ削除", width='stretch'):
-            cleanup_old_data(cleanup_days)
+    if old_count == 0:
+        st.caption(f"{int(cleanup_days)}日より前の解析履歴はありません。")
+        return
+
+    confirmed = st.checkbox(
+        f"{int(cleanup_days)}日より前の解析履歴 {old_count}件を削除する（元に戻せません）",
+        key=CLEANUP_CONFIRM_KEY
+    )
+    if st.button("🗑️ 古い解析履歴を削除", disabled=not confirmed):
+        cleanup_old_data(int(cleanup_days))
+
 
 def show_database_info():
     """データベース情報を表示"""
 
     try:
-        config = st.session_state.config
-        db_path = config.get('database.path', 'database/drawing_analysis.db')
+        db_info = _create_database().get_database_info()
 
-        if db_path:
-            db_manager = DatabaseManager(db_path)
-            db_info = db_manager.get_database_info()
-        else:
-            raise ValueError("データベースパスが設定されていません")
-
-        # データベース基本情報
         col1, col2, col3 = st.columns(3)
-
-        with col1:
-            st.metric("データベースサイズ", f"{db_info.get('size_mb', 0):.2f} MB")
-
-        with col2:
-            total_records = sum(db_info.get('table_counts', {}).values())
-            st.metric("総レコード数", f"{total_records:,}")
-
-        with col3:
-            db_status = "正常" if db_info.get('exists', False) else "エラー"
-            st.metric("データベース状態", db_status)
-
-        # テーブル別レコード数
-        if 'table_counts' in db_info:
-            st.markdown("### 📋 テーブル別レコード数")
-
-            table_data = []
-            for table, count in db_info['table_counts'].items():
-                table_data.append({
-                    'テーブル名': table,
-                    'レコード数': f"{count:,}",
-                    '割合': f"{count/total_records*100:.1f}%" if total_records > 0 else "0%"
-                })
-
-            df = pd.DataFrame(table_data)
-            st.dataframe(df, width='stretch', hide_index=True)
+        col1.metric("データベースサイズ", f"{db_info.get('size_mb', 0):.2f} MB")
+        col2.metric("解析履歴の件数", f"{db_info['table_counts']['analysis_results']:,}")
+        col3.metric("データベース状態", "正常" if db_info.get('exists', False) else "エラー")
 
     except Exception as e:
         st.error(f"データベース情報取得エラー: {e}")
 
+
 def optimize_database():
-    """データベース最適化"""
+    """データベースを最適化（不要領域の解放と統計情報の更新）"""
 
     try:
-        config = st.session_state.config
-        db_path = config.get('database.path', 'database/drawing_analysis.db')
-
-        if not db_path:
-            NotificationManager.show_error("データベースパスが設定されていません")
-            return
-
-        with st.spinner("データベース最適化中..."):
-            db_manager = DatabaseManager(db_path)
+        with st.spinner("データベースを最適化中..."):
+            db_manager = _create_database()
             db_manager.vacuum_database()
+            db_manager.update_statistics()
 
         NotificationManager.show_success("データベース最適化完了")
 
     except Exception as e:
         NotificationManager.show_error(f"データベース最適化エラー: {e}")
 
+
 def check_database_integrity():
-    """データベース整合性チェック"""
+    """データベースの整合性をチェック"""
 
     try:
-        config = st.session_state.config
-        db_path = config.get('database.path', 'database/drawing_analysis.db')
-
-        if not db_path:
-            NotificationManager.show_error("データベースパスが設定されていません")
-            return
-
-        with st.spinner("整合性チェック中..."):
-            db_manager = DatabaseManager(db_path)
-            is_ok = db_manager.check_integrity()
+        with st.spinner("整合性をチェック中..."):
+            is_ok = _create_database().check_integrity()
 
         if is_ok:
             NotificationManager.show_success("データベース整合性: 正常")
         else:
-            NotificationManager.show_error("データベース整合性: 問題を検出")
+            NotificationManager.show_error("データベース整合性: エラーが検出されました")
 
     except Exception as e:
         NotificationManager.show_error(f"整合性チェックエラー: {e}")
 
-def update_database_statistics():
-    """データベース統計更新"""
-
-    try:
-        config = st.session_state.config
-        db_path = config.get('database.path', 'database/drawing_analysis.db')
-
-        if not db_path:
-            NotificationManager.show_error("データベースパスが設定されていません")
-            return
-
-        with st.spinner("統計情報更新中..."):
-            db_manager = DatabaseManager(db_path)
-            db_manager.update_statistics()
-
-        NotificationManager.show_success("統計情報を更新しました")
-
-    except Exception as e:
-        NotificationManager.show_error(f"統計更新エラー: {e}")
 
 def create_database_backup():
-    """データベースバックアップ作成"""
+    """データベースのバックアップを作成"""
 
     try:
-        config = st.session_state.config
-        db_path = config.get('database.path', 'database/drawing_analysis.db')
-
-        if not db_path:
-            NotificationManager.show_error("データベースパスが設定されていません")
-            return
-
-        with st.spinner("バックアップ作成中..."):
-            db_manager = DatabaseManager(db_path)
-            backup_path = db_manager.backup_database()
+        with st.spinner("バックアップを作成中..."):
+            backup_path = _create_database().backup_database(str(_backup_directory()))
 
         NotificationManager.show_success(f"バックアップ作成完了: {backup_path}")
 
     except Exception as e:
         NotificationManager.show_error(f"バックアップ作成エラー: {e}")
 
+
 def show_backup_files():
     """バックアップファイル一覧を表示"""
 
     with st.expander("📁 バックアップファイル一覧", expanded=False):
-        try:
-            # バックアップディレクトリパス
-            backup_dir_str = "database/backups"
-            backup_dir = Path(backup_dir_str)
+        backup_dir = _backup_directory()
+        backup_files = sorted(backup_dir.glob("*.db"), reverse=True) if backup_dir.is_dir() else []
 
-            if backup_dir.exists():
-                backup_files = list(backup_dir.glob("*.db"))
-
-                if backup_files:
-                    backup_data = []
-                    for file_path in sorted(backup_files, reverse=True):
-                        stat = file_path.stat()
-                        backup_data.append({
-                            'ファイル名': file_path.name,
-                            'サイズ': f"{stat.st_size / 1024 / 1024:.2f} MB",
-                            '作成日時': datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
-                        })
-
-                    df = pd.DataFrame(backup_data)
-                    st.dataframe(df, width='stretch', hide_index=True)
-                else:
-                    st.info("バックアップファイルがありません")
-            else:
-                st.info(f"バックアップディレクトリが存在しません: {backup_dir_str}")
-                if st.button("バックアップディレクトリを作成"):
-                    backup_dir.mkdir(parents=True, exist_ok=True)
-                    st.success(f"バックアップディレクトリを作成しました: {backup_dir_str}")
-                    st.rerun()
-
-        except Exception as e:
-            st.error(f"バックアップファイル取得エラー: {e}")
-
-def cleanup_old_data(days: int):
-    """古いデータをクリーンアップ"""
-
-    try:
-        config = st.session_state.config
-        db_path = config.get('database.path', 'database/drawing_analysis.db')
-
-        if not db_path:
-            NotificationManager.show_error("データベースパスが設定されていません")
+        if not backup_files:
+            st.info(f"バックアップファイルはまだありません（保存先: {backup_dir}）")
             return
 
-        with st.spinner(f"{days}日より古いデータを削除中..."):
-            db_manager = DatabaseManager(db_path)
-            deleted_count = db_manager.cleanup_old_data(days)
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    'ファイル名': file_path.name,
+                    'サイズ': f"{file_path.stat().st_size / BYTES_PER_MB:.2f} MB",
+                    '作成日時': datetime.fromtimestamp(file_path.stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S')
+                }
+                for file_path in backup_files
+            ]),
+            width='stretch',
+            hide_index=True
+        )
+        st.caption(f"保存先: {backup_dir}")
 
-        NotificationManager.show_success(f"{deleted_count}件のデータを削除しました")
 
+def cleanup_old_data(days: int):
+    """古い解析履歴を削除"""
+
+    try:
+        with st.spinner(f"{days}日より前の解析履歴を削除中..."):
+            deleted_count = _create_database().cleanup_old_data(days)
     except Exception as e:
         NotificationManager.show_error(f"データクリーンアップエラー: {e}")
+        return
+
+    # 件数の表示と確認のチェックを最新の状態に戻す
+    st.session_state.pop(CLEANUP_CONFIRM_KEY, None)
+    reload_with_message(f"{deleted_count}件の解析履歴を削除しました")
+
 
 # ログレベルの選択肢
 LOG_LEVEL_OPTIONS = ["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -663,82 +638,38 @@ def show_advanced_settings_tab():
 
     # 設定ファイル管理
     st.markdown("### 📄 設定ファイル管理")
+    show_settings_file_management(config)
 
-    col1, col2, col3 = st.columns(3)
 
-    with col1:
-        if st.button("📥 設定エクスポート", width='stretch'):
-            export_settings()
+def show_settings_file_management(config) -> None:
+    """設定のエクスポート・インポート・リセットを表示"""
 
-    with col2:
-        if st.button("📤 設定インポート", width='stretch'):
-            show_import_settings()
-
-    with col3:
-        if st.button("🔄 設定リセット", width='stretch'):
-            reset_settings()
-
-def export_settings():
-    """設定をエクスポート"""
-
-    try:
-        config = st.session_state.config
-
-        # APIキーは除外してエクスポート
-        export_config = config.config.copy()
-        if 'openai' in export_config and 'api_key' in export_config['openai']:
-            export_config['openai']['api_key'] = API_KEY_PLACEHOLDER
-
-        import yaml
-        config_yaml = yaml.dump(export_config, default_flow_style=False, allow_unicode=True)
-
-        st.download_button(
-            label="📥 設定ファイルダウンロード",
-            data=config_yaml,
-            file_name=f"config_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.yaml",
-            mime="text/yaml"
-        )
-
-        NotificationManager.show_success("設定をエクスポートしました")
-
-    except Exception as e:
-        NotificationManager.show_error(f"設定エクスポートエラー: {e}")
-
-def show_import_settings():
-    """設定インポート画面を表示"""
-
-    st.markdown("#### 📤 設定インポート")
-
-    uploaded_config = st.file_uploader(
-        "設定ファイル（YAML）をアップロード:",
-        type=['yaml', 'yml'],
-        help="エクスポートした設定ファイルをアップロード"
+    st.download_button(
+        label="📥 設定をエクスポート（APIキーは含みません）",
+        data=yaml.dump(config.export_without_secrets(), default_flow_style=False, allow_unicode=True),
+        file_name=f"config_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.yaml",
+        mime="text/yaml"
     )
 
-    if uploaded_config:
-        if st.button("⚠️ 設定を上書きインポート"):
-            import_settings(uploaded_config)
+    with st.expander("📤 設定をインポート", expanded=False):
+        uploaded_config = st.file_uploader(
+            "エクスポートした設定ファイル（YAML）:",
+            type=['yaml', 'yml'],
+            help="ファイルに含まれる項目だけを上書きします。APIキーは現在の値を保ちます"
+        )
 
-def import_settings(uploaded_file):
-    """設定をインポート"""
+        if st.button("📤 この設定を取り込む", disabled=uploaded_config is None):
+            try:
+                config.import_settings(yaml.safe_load(uploaded_config.getvalue()))
+            except (ValueError, yaml.YAMLError) as e:
+                NotificationManager.show_error(f"設定インポートエラー: {e}")
+            else:
+                reload_with_message("設定をインポートしました")
 
-    try:
-        import yaml
+    with st.expander("🔄 設定を初期値に戻す", expanded=False):
+        st.caption("抽出フィールドを含むすべての設定を初期値に戻します。設定ファイルに保存したAPIキーは保持されます。")
+        confirmed = st.checkbox("すべての設定を初期値に戻す（元に戻せません）")
 
-        # ファイル内容読み込み
-        config_data = yaml.safe_load(uploaded_file.getvalue())
-
-        # 現在の設定を更新
-        config = st.session_state.config
-        config.config.update(config_data)
-        config.save()
-
-        NotificationManager.show_success("設定をインポートしました。ページを再読み込みしてください。")
-
-    except Exception as e:
-        NotificationManager.show_error(f"設定インポートエラー: {e}")
-
-def reset_settings():
-    """設定をリセット"""
-
-    st.markdown("#### ⚠️ 設定リセット")
+        if st.button("🔄 設定をリセット", disabled=not confirmed):
+            config.reset_to_defaults()
+            reload_with_message("設定を初期値に戻しました")

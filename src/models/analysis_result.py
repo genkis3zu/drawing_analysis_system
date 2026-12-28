@@ -320,9 +320,9 @@ class AnalysisResult:
             List[str]: 新たに確認済みになったフィールド名
         """
         newly_verified = []
-        for field_name, field in self.extracted_data.items():
-            if not field.is_verified:
-                field.mark_verified()
+        for field_name, extraction_result in self.extracted_data.items():
+            if not extraction_result.is_verified:
+                extraction_result.mark_verified()
                 newly_verified.append(field_name)
 
         self._calculate_quality_metrics()
@@ -332,7 +332,7 @@ class AnalysisResult:
     def is_fully_verified(self) -> bool:
         """すべてのフィールドが人によって確認済みかどうか"""
         return bool(self.extracted_data) and all(
-            field.is_verified for field in self.extracted_data.values()
+            extraction_result.is_verified for extraction_result in self.extracted_data.values()
         )
 
     def add_field(self, field_name: str, value: Any, confidence: float = 1.0):

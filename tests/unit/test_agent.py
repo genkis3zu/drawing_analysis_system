@@ -24,6 +24,7 @@ from src.core.agent import (
     normalize_confidence,
     normalize_extraction_method,
     normalize_field_type,
+    normalize_value,
     parse_json_response,
 )
 from src.models.analysis_result import ExtractionMethod, FieldType
@@ -478,6 +479,17 @@ class TestDrawingAnalysisAgent:
 
 class TestResponseNormalization:
     """AI応答の解釈・正規化関数のテストクラス"""
+
+    @pytest.mark.parametrize("value, expected", [
+        ("  SUS304 ", "SUS304"),
+        (None, ""),
+        (12.5, "12.5"),
+        (["100", 50], "100, 50"),
+        ({"幅": 100}, '{"幅": 100}'),
+    ])
+    def test_値の正規化(self, value, expected):
+        """文字列以外で返された値も、テキストにそろえることをテスト"""
+        assert normalize_value(value) == expected
 
     def test_JSON解釈_前後に説明文がある(self):
         """JSONの前後に文章があっても解釈できることをテスト"""
