@@ -3,8 +3,8 @@
 # OpenAI API（max_completion_tokens・画像入力に対応したバージョン）
 openai>=1.50.0
 
-# Streamlit UI（width='stretch' 指定に対応したバージョン）
-streamlit>=1.55.0
+# Streamlit UI（画面テストで編集できる表とダウンロードボタンを扱えるバージョン）
+streamlit>=1.67.0
 
 # データ処理
 pandas>=2.0.0

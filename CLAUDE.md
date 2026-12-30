@@ -52,6 +52,9 @@ pytest --cov=src --cov-report=html
 
 # 特定のテストのみ
 pytest tests/unit/test_agent.py -v
+
+# 画面のテストのみ
+pytest tests/ui
 ```
 
 ### 開発環境セットアップ
@@ -170,6 +173,7 @@ logs/
   drawing_analysis.log  # アプリケーションログ
 tests/
   unit/            # ユニットテスト
+  ui/              # 画面のテスト（StreamlitのAppTest）
   conftest.py      # pytest設定
 ```
 
@@ -279,6 +283,14 @@ tests/
 │   ├── test_ledger.py           # 一覧表・確認済みと正解率・解析履歴・修正例・バックアップ
 │   ├── test_excel_manager.py    # Excel出力
 │   └── test_main.py             # CLIの実行ディレクトリ・アップロードの保存先
+├── ui/
+│   ├── conftest.py              # 画面を開く・設定・履歴のフィクスチャ
+│   ├── helpers.py               # OpenAIの代役・画面の操作と読み取り
+│   ├── test_app.py              # 起動・サイドバー・設定なし / APIキーなしの表示
+│   ├── test_analysis_page.py    # 図面解析と、共通の結果表示（確認・修正・再解析）
+│   ├── test_batch_page.py       # フォルダ一括処理
+│   ├── test_history_page.py     # 解析履歴
+│   └── test_settings_page.py    # 設定
 └── conftest.py
 ```
 
@@ -306,6 +318,15 @@ assert result.extracted_data["部品番号"].value == "A-123"
 ```
 
 実装例は `tests/unit/test_agent.py` を参照。
+
+### 画面のテスト
+`tests/ui/` で、Streamlitの `AppTest` を使ってページごとに操作と表示を確認する。
+
+- 差し替えるのは `openai.OpenAI` だけにし、解析・保存・表示は実際のコードを動かす（`fake_openai` フィクスチャ）
+- ページは `open_page("history")` で開き、ボタンは `click(app, "ラベルの一部")` で押す（無効なボタンを押すと失敗する）
+- 表のセルの編集は `edit_table(app, キー, edited={行番号: {列名: 値}})` で行う
+- 保存の確認は、画面の表示に加えて `saved_results(database)` / `saved_config()` で読み直した内容で行う
+- `AppTest` はブラウザを使わないため、見た目・選択中のタブの維持・ファイルのダウンロードは確認できない（実際の画面で確認する）
 
 ## 開発ワークフロー
 
@@ -367,7 +388,7 @@ assert result.extracted_data["部品番号"].value == "A-123"
 - 実際の図面で確認する（ユニットテストはAPIを呼ばないため、プロンプトの良し悪しは検証できない）
 
 ### モデルの変更
-- `config.yaml` の `openai.model` を変更（Web UIの「システム設定」でも可）
+- `config.yaml` の `openai.model` を変更（Web UIの「設定 → API設定」でも可）
 - UIの「API接続テスト」でモデルが利用可能か確認
 
 ## トラブルシューティング

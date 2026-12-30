@@ -39,7 +39,7 @@ export OPENAI_API_KEY="your-actual-api-key-here"
 cp config.yaml.example config.yaml
 ```
 
-`config.yaml` を編集してAPIキーを設定します（Web UIの「システム設定」ページからも設定できます）：
+`config.yaml` を編集してAPIキーを設定します（Web UIの「設定 → API設定」からも設定できます）：
 
 ```yaml
 openai:
@@ -63,7 +63,7 @@ openai:
 python main.py status
 ```
 
-`[API] API設定` の欄に `[OK] OpenAI API: 設定済み` と使用モデルが表示されれば設定完了です。Web UIの「システム設定」→「API接続テスト」で、設定中のモデルが実際に利用できるかを確認できます。
+`[API] API設定` の欄に `[OK] OpenAI API: 設定済み` と使用モデルが表示されれば設定完了です。Web UIの「設定 → API設定」の「API接続テスト」で、設定中のモデルが実際に利用できるかを確認できます。
 
 ## トラブルシューティング
 
