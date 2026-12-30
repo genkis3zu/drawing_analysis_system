@@ -34,7 +34,7 @@ def show() -> None:
         return
 
     if not config.is_api_key_configured():
-        st.warning("⚠️ OpenAI APIキーが設定されていません。「システム設定」ページで設定してください。")
+        st.warning("⚠️ OpenAI APIキーが設定されていません。「設定」ページで設定してください。")
 
     processing_config = config.get_processing_config()
     supported_formats = config.get_supported_formats()

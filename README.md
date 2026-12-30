@@ -175,6 +175,7 @@ processing:
 pytest                                  # 全テスト
 pytest --cov=src --cov-report=html      # カバレッジ付き
 pytest tests/unit/test_agent.py -v      # 個別実行
+pytest tests/ui                         # 画面のテストのみ
 ```
 
 テストはOpenAI APIを呼び出しません（APIクライアントを差し替えて検証しています）。プッシュ・プルリクエスト時にGitHub Actionsで、同じテストとDockerイメージのビルド・起動確認が実行されます。
@@ -198,6 +199,7 @@ src/
     result_views.py        # 結果の一覧・精度表示・確認画面・ダウンロード（各ページ共通）
     views/                 # 各ページ（図面解析・フォルダ一括処理・解析履歴・設定）
 tests/unit/                # ユニットテスト
+tests/ui/                  # 画面のテスト（ページごとに操作と表示を確認）
 docs/                      # API仕様書・APIキー設定ガイド
 Dockerfile, docker-compose.yml
 ```
